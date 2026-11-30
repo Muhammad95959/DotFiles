@@ -12,7 +12,6 @@ import "modules/clipboard"
 import "modules/corners"
 import "modules/launcher"
 import "modules/appgrid"
-import "modules/liveWall"
 import "modules/mpvHistory"
 import "modules/notifications"
 import "modules/osd"
@@ -53,7 +52,7 @@ ShellRoot {
   ReloadPopup {}
 
   // ── Wallpaper ──────────────────────────────────────────────────────
-  WallpaperBackground {}
+  WallpaperLayer {}
   WallpaperChooser {}
 
   // ── App Killer ─────────────────────────────────────────────────────
@@ -98,7 +97,6 @@ ShellRoot {
   Redroid {}
 
   // ── Live Wallpapers ────────────────────────────────────────────────
-  LiveWallpaperBackground {}
   LiveWall {}
 
   // ── Generic Qmenu  ─────────────────────────────────────────────────

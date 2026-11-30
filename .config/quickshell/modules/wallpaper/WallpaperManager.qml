@@ -3,78 +3,49 @@ pragma ComponentBehavior: Bound
 import QtQuick
 
 import Quickshell
-import Quickshell.Io
 
+import "."
 import "../common"
 
-// Static wallpapers. State and persistence live in WallpaperState;
-// this is the public API used by the chooser and IPC.
+// Random picking and the stable set/preview entry points. State and
+// persistence live in WallpaperState; the collection comes from
+// WallpaperLibrary.
 Scope {
   id: manager
 
-  // Persisted wallpaper, not the transient preview currently on screen.
-  readonly property string startupPath: WallpaperState.persistedPath !== ""
-    ? WallpaperState.persistedPath
-    : WallpaperState.staticPath
-
-  // Scanned once, then kept for random picks (refreshed on each pick).
-  property var wallpapers: []
-  property bool _scanning: false
   property bool _pendingRandom: false
-  property string _scanAccum: ""
 
-  function setWallpaper(path) { WallpaperState.setStatic(path, true) }
+  function setWallpaper(path) { WallpaperState.setStatic(path, true, true) }
   // Temporary wallpaper: shown now, not restored on the next start.
   function previewWallpaper(path, animate) { WallpaperState.setStatic(path, animate !== false, false) }
 
-  function refreshWallpapers() {
-    if (_scanning)
-      return
-    _scanAccum = ""
-    _scanning = true
-    scanProc.running = true
-  }
-
   function setRandomWallpaper() {
-    // Picking needs the list; only the first call after startup waits for it.
-    if (wallpapers.length === 0) {
+    if (!WallpaperLibrary.ready) {
       _pendingRandom = true
-      refreshWallpapers()
+      WallpaperLibrary.reload()
       return
     }
-    _pickRandom()
-    refreshWallpapers()
-  }
-
-  function _pickRandom() {
-    const cur = WallpaperState.staticPath
-    let pool = wallpapers
-    if (pool.length > 1)
-      pool = pool.filter(p => p !== cur)
+    const pool = WallpaperLibrary.rootImages.length > 0
+      ? WallpaperLibrary.rootImages
+      : WallpaperLibrary.images
     if (pool.length === 0)
       return
-    const pick = pool[Math.floor(Math.random() * pool.length)]
-    // Instant swap: a random pick should not cross-fade.
+    const cur = WallpaperState.staticPath
+    let choices = pool
+    if (pool.length > 1)
+      choices = pool.filter(p => p !== cur)
+    const pick = choices[Math.floor(Math.random() * choices.length)]
+    // Instant and transient: a random pick should never cross-fade and must
+    // not become the wallpaper restored on the next start.
     previewWallpaper(pick, false)
   }
 
-  Process {
-    id: scanProc
-    command: ["sh", "-c", "find \"$HOME/Backgrounds\" -maxdepth 1 -type f \\( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \\) 2>/dev/null | sort -u"]
-    stdout: SplitParser {
-      onRead: data => {
-        const p = data.trim()
-        if (p.length > 0)
-          manager._scanAccum += p + "\n"
-      }
-    }
-    onExited: {
-      manager._scanning = false
-      const raw = manager._scanAccum.split("\n").map(s => s.trim()).filter(s => s.length > 0)
-      manager.wallpapers = [...new Set(raw)]
-      if (manager._pendingRandom) {
+  Connections {
+    target: WallpaperLibrary
+    function onReadyChanged() {
+      if (WallpaperLibrary.ready && manager._pendingRandom) {
         manager._pendingRandom = false
-        manager._pickRandom()
+        manager.setRandomWallpaper()
       }
     }
   }

@@ -1,4 +1,0 @@
-singleton LiveWallManager 1.0 LiveWallManager.qml
-singleton LiveFrames 1.0 LiveFrames.qml
-LiveWallpaperBackground 1.0 LiveWallpaperBackground.qml
-LiveWall 1.0 LiveWall.qml
