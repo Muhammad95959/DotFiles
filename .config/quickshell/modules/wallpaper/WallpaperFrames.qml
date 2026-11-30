@@ -44,6 +44,7 @@ Scope {
   property bool _indexedOnce: false
   property bool _indexing: false
   property bool _reindex: false
+  property bool _fullIndex: false
 
   function stillFor(video) {
     if (!video)
@@ -71,7 +72,7 @@ Scope {
     if (_active === video || _queued[video])
       return
     if (_keys[video] === undefined) {
-      _runIndex([video])
+      _runIndex([video], false)
       return
     }
     _queued[video] = true
@@ -93,7 +94,7 @@ Scope {
       store.indexed = true
   }
 
-  function _runIndex(list) {
+  function _runIndex(list, full) {
     if (!list || list.length === 0) {
       _indexedOnce = true
       _tick()
@@ -104,19 +105,21 @@ Scope {
       return
     }
     _indexing = true
+    _fullIndex = full === true
     const script =
       "for p in \"$@\"; do\n" +
       "  [ -f \"$p\" ] || continue\n" +
       "  h=$(printf '%s' \"$p\" | sha1sum | cut -d' ' -f1)\n" +
       "  m=$(stat -c %Y \"$p\" 2>/dev/null || echo 0)\n" +
-      "  printf '%s|%s-%s\\n' \"$p\" \"$h\" \"$m\"\n" +
+      "  z=$(stat -c %s \"$p\" 2>/dev/null || echo 0)\n" +
+      "  printf '%s|%s-%s-%s\\n' \"$p\" \"$h\" \"$m\" \"$z\"\n" +
       "done"
     indexProc.command = ["sh", "-c", script, "sh"].concat(list)
     indexProc.running = true
   }
 
   function _indexVideos() {
-    _runIndex(WallpaperLibrary.ready ? WallpaperLibrary.videos : [])
+    _runIndex(WallpaperLibrary.ready ? WallpaperLibrary.videos : [], true)
   }
 
   // Extract every video's still in the background, so the picker fills in and
@@ -138,11 +141,11 @@ Scope {
       _pump()
   }
 
-  function _parseKeys(text) {
-    const next = Object.assign({}, store._keys)
-    const keys = []
-    for (const key in next)
-      keys.push(next[key])
+  function _parseKeys(text, full) {
+    // A full run knows every video that still exists; a single-path run only
+    // merges into the current map.
+    const before = store._keys
+    const next = full ? ({}) : Object.assign({}, before)
     const lines = text.split("\n")
     let changed = false
     for (let i = 0; i < lines.length; i++) {
@@ -158,8 +161,12 @@ Scope {
         next[video] = key
         changed = true
       }
-      keys.push(key)
     }
+    if (full && Object.keys(next).length !== Object.keys(before).length)
+      changed = true
+    const keys = []
+    for (const video in next)
+      keys.push(next[video])
     store._keys = next
     if (changed)
       _gc(keys)
@@ -203,7 +210,7 @@ Scope {
       return
     const v = _queue[0]
     if (_keys[v] === undefined) {
-      _runIndex([v])
+      _runIndex([v], false)
       return
     }
     _queue.shift()
@@ -248,7 +255,9 @@ Scope {
       if (WallpaperLibrary.ready)
         store._indexVideos()
     }
-    function onVideosChanged() {
+    // The file list is cached between scans, so a replaced video only shows up
+    // through the revision bump; re-indexing is just a path hash plus stat.
+    function onRevisionChanged() {
       if (WallpaperLibrary.ready)
         store._indexVideos()
     }
@@ -297,7 +306,7 @@ Scope {
     onExited: {
       const out = indexProc._out
       indexProc._out = ""
-      store._parseKeys(out)
+      store._parseKeys(out, store._fullIndex)
       store._failed = ({})
       store._indexedOnce = true
       store._indexing = false

@@ -23,6 +23,14 @@ Scope {
   property int selectedIndex: 0
   property bool _blockHover: false
   property bool _altHeld: false
+  // The panel is built on first open and then kept alive, so reopening never
+  // rebuilds the grid and cannot flash page 0 before jumping.
+  property bool _built: false
+  // True while the picker is resolving the active wallpaper itself, so the grid
+  // does not treat that as keyboard navigation and page around.
+  property bool _syncing: false
+  // The library was not ready when the picker opened; sync once it is.
+  property bool _pendingSync: false
 
   // Tuning knobs. Both panels are sized from their rows; the live width
   // additionally follows an aspect ratio.
@@ -48,6 +56,7 @@ Scope {
 
   // Re-evaluated when a cached frame or thumbnail appears.
   readonly property int framesRevision: WallpaperFrames.revision + (WallpaperFrames.indexed ? 1 : 0)
+  readonly property int thumbsRevision: WallpaperThumbs.revision
 
   readonly property var categories: [
     { key: "All",                label: "All" },
@@ -138,15 +147,20 @@ Scope {
 
   function toggle() { visible ? close() : open() }
   function open() {
-    visible = true
     _altHeld = false
     query = ""
     selectedCategory = "All"
     selectedIndex = 0
-    _blockHover = true
+    // Resolve the cursor and build the panel before it is mapped; the grid is
+    // therefore already on the right page for its first painted frame.
     _syncSelection()
+    _blockHover = true
+    _built = true
+    visible = true
     WallpaperLibrary.reload()
+    _warmThumbs()
   }
+
   function close() {
     visible = false
     _altHeld = false
@@ -159,15 +173,47 @@ Scope {
     const list = filtered
     if (list.length === 0) {
       selectedIndex = 0
+      _pendingSync = true
       return
     }
     const idx = activePath ? list.indexOf(activePath) : -1
-    if (idx >= 0)
+    if (idx >= 0) {
+      _syncing = true
       selectedIndex = idx
-    else if (selectedIndex >= list.length)
+      _syncing = false
+      _pendingSync = false
+      return
+    }
+    _pendingSync = false
+    _clampSelection()
+  }
+
+  // Keep the cursor inside the list after it shrank or was replaced, without
+  // hunting for the active wallpaper again (that would scroll the picker).
+  function _clampSelection() {
+    const list = filtered
+    if (list.length === 0) {
+      selectedIndex = 0
+      return
+    }
+    if (selectedIndex >= list.length)
       selectedIndex = list.length - 1
     else if (selectedIndex < 0)
       selectedIndex = 0
+  }
+
+  // Queue the cards around the selection first, then the rest of the library.
+  function _warmThumbs() {
+    if (liveMode || !visible)
+      return
+    const list = filtered
+    if (list.length > 0) {
+      const start = Math.max(0, Math.floor(selectedIndex / columns) * columns - columns)
+      const end = Math.min(list.length, start + columns * (rowsVisible + 2))
+      for (let i = start; i < end; i++)
+        WallpaperThumbs.ensure(list[i], true)
+    }
+    WallpaperThumbs.warmUp()
   }
 
   function activateAt(idx) {
@@ -223,6 +269,24 @@ Scope {
     selectedIndex = ni
   }
 
+  // Left/right stay on the current row: the cursor stops at the row's edges
+  // instead of hopping into the row above or below.
+  function moveInRow(delta) {
+    _markKeyboard()
+    const n = filtered.length
+    if (n === 0)
+      return
+    const cols = columns
+    const col = selectedIndex % cols
+    if (delta > 0) {
+      if (col === cols - 1 || selectedIndex + delta >= n)
+        return
+    } else if (col === 0) {
+      return
+    }
+    selectedIndex += delta
+  }
+
   // Reported by the inner GridView (outer functions cannot see its ids).
   property real _gridHeight: 0
 
@@ -261,16 +325,25 @@ Scope {
   onQueryChanged: selectedIndex = 0
   onSelectedCategoryChanged: selectedIndex = 0
 
+  onSelectedIndexChanged: _warmThumbs()
+
   Connections {
     target: WallpaperLibrary
     function onRevisionChanged() {
-      if (root.visible)
+      if (!root.visible)
+        return
+      // A rescan must not move the view: only finish the pending initial sync
+      // or clamp a now-out-of-range cursor.
+      if (root._pendingSync)
         root._syncSelection()
+      else
+        root._clampSelection()
+      root._warmThumbs()
     }
   }
 
   LazyLoader {
-    active: root.visible
+    active: root._built
 
     Variants {
       model: Quickshell.screens
@@ -455,8 +528,8 @@ Scope {
                       event.accepted = true
                     } else if (event.key === Qt.Key_Down) { root.moveNoWrap(root.columns); event.accepted = true }
                     else if (event.key === Qt.Key_Up) { root.moveNoWrap(-root.columns); event.accepted = true }
-                    else if (event.key === Qt.Key_Right) { root.moveNoWrap(1); event.accepted = true }
-                    else if (event.key === Qt.Key_Left) { root.moveNoWrap(-1); event.accepted = true }
+                    else if (event.key === Qt.Key_Right) { root.moveInRow(1); event.accepted = true }
+                    else if (event.key === Qt.Key_Left) { root.moveInRow(-1); event.accepted = true }
                     else if (event.key === Qt.Key_Home) { root.goHome(); event.accepted = true }
                     else if (event.key === Qt.Key_End) { root.goEnd(); event.accepted = true }
                     else if (event.key === Qt.Key_PageUp) { root.pageMove(-1); event.accepted = true }
@@ -592,28 +665,58 @@ Scope {
                 clip: true
                 cellWidth: root.liveMode ? width : root.staticColumnWidth
                 cellHeight: root.cellHeight
-                cacheBuffer: 400
+                cacheBuffer: root.cellHeight * 2
                 model: root.filtered
                 currentIndex: root.selectedIndex
                 highlightMoveDuration: 80
 
+                // The grid moves in whole pages: the view snaps to the page
+                // that holds the cursor instead of scrolling a row at a time.
                 function snapPage(idx) {
                   if (idx < 0) return
                   const size = root.pageRows() * root.columns
                   positionViewAtIndex(Math.floor(idx / size) * size, GridView.Beginning)
                 }
+                // First paint has to be on the right page: the panel is rebuilt
+                // on every open, and waiting for the index would show page 0
+                // for a frame.
+                function positionNow() {
+                  const rows = root.pageRows()
+                  const cols = root.columns
+                  if (rows <= 0 || cols <= 0) return
+                  const page = Math.floor(Math.max(0, currentIndex) / (rows * cols))
+                  positionViewAtIndex(page * rows * cols, GridView.Beginning)
+                }
+                Component.onCompleted: positionNow()
+                onCountChanged: positionNow()
                 onCurrentIndexChanged: {
                   root.selectedIndex = currentIndex
-                  snapPage(currentIndex)
+                  if (root._syncing) {
+                    if (root.visible) positionNow()
+                    return
+                  }
+                  root._pendingSync = false
+                  if (root.visible) snapPage(currentIndex)
                 }
-                onHeightChanged: root._gridHeight = height
+                // The panel is mapped once the cursor is on the right page, so
+                // the first visible frame is already the correct one.
+                Connections {
+                  target: root
+                  function onVisibleChanged() {
+                    if (root.visible) grid.positionNow()
+                  }
+                }
+                onHeightChanged: {
+                  root._gridHeight = height
+                  positionNow()
+                }
 
                 WheelHandler {
                   acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                   onWheel: event => {
                     const delta = event.angleDelta.y
                     if (delta === 0) return
-                    const step = grid.cellHeight
+                    const step = root.rowsVisible * grid.cellHeight
                     const dir = delta > 0 ? -1 : 1
                     const maxY = Math.max(0, grid.contentHeight - grid.height)
                     grid.contentY = Math.max(0, Math.min(maxY, grid.contentY + dir * step))
@@ -628,9 +731,13 @@ Scope {
                   readonly property bool isActive: modelData === root.activePath
                   readonly property bool isSelected: root.selectedIndex === index
                   readonly property string thumb: {
-                    root.framesRevision
-                    return root.liveMode ? WallpaperFrames.thumbFor(modelData)
-                                         : WallpaperState.fileUrl(modelData)
+                    if (root.liveMode) {
+                      root.framesRevision
+                      return WallpaperFrames.thumbFor(modelData)
+                    }
+                    root.thumbsRevision
+                    const cached = WallpaperThumbs.thumbFor(modelData)
+                    return WallpaperState.fileUrl(cached !== "" ? cached : modelData)
                   }
                   readonly property bool rightEdge: {
                     const row = Math.floor(index / root.columns)
@@ -726,7 +833,6 @@ Scope {
                       source: del.thumb
                       asynchronous: true
                       cache: true
-                      mipmap: true
                       fillMode: Image.PreserveAspectCrop
                       smooth: true
                       sourceSize.width: 460
@@ -831,7 +937,16 @@ Scope {
             }
           }
 
-          Component.onCompleted: if (root.visible) searchField.forceActiveFocus()
+          // The panel outlives a close now, so focus has to be handed back to
+          // the search field every time it is mapped again.
+          Component.onCompleted: searchField.forceActiveFocus()
+          Connections {
+            target: root
+            function onVisibleChanged() {
+              if (root.visible)
+                searchField.forceActiveFocus()
+            }
+          }
         }
       }
     }

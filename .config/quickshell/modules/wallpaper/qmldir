@@ -1,6 +1,7 @@
 singleton WallpaperManager 1.0 WallpaperManager.qml
 singleton WallpaperLibrary 1.0 WallpaperLibrary.qml
 singleton WallpaperFrames 1.0 WallpaperFrames.qml
+singleton WallpaperThumbs 1.0 WallpaperThumbs.qml
 WallpaperChooser 1.0 WallpaperChooser.qml
 WallpaperPicker 1.0 WallpaperPicker.qml
 WallpaperLayer 1.0 WallpaperLayer.qml

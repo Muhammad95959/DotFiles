@@ -24,6 +24,10 @@ Scope {
   readonly property var rootImages: images.filter(p => p.indexOf("/", root.length + 1) === -1)
 
   property string _out: ""
+  // Joined lists of the previous scan, so an unchanged rescan keeps the current
+  // arrays (and the pickers' models) alive instead of rebuilding them.
+  property string _imagesKey: ""
+  property string _videosKey: ""
 
   function fileName(path) {
     return path ? path.substring(path.lastIndexOf("/") + 1) : ""
@@ -73,8 +77,16 @@ Scope {
         else if (line[0] === "V")
           vids.push(line.substring(1))
       }
-      lib.images = imgs
-      lib.videos = vids
+      const imagesKey = imgs.join("\n")
+      const videosKey = vids.join("\n")
+      if (imagesKey !== lib._imagesKey) {
+        lib._imagesKey = imagesKey
+        lib.images = imgs
+      }
+      if (videosKey !== lib._videosKey) {
+        lib._videosKey = videosKey
+        lib.videos = vids
+      }
       lib.ready = true
       lib.revision++
     }
