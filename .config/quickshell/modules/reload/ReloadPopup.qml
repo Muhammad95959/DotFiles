@@ -38,7 +38,7 @@ Scope {
         PanelWindow {
             id: popup
             anchors { right: true; top: true }
-            margins { right: 16; top: Config.barHeight + 12 }
+            margins { right: 16; top: Theme.barHeight + 12 }
 
             implicitWidth: wrapper.implicitWidth
             implicitHeight: wrapper.implicitHeight

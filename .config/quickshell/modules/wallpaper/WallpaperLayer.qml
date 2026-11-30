@@ -5,6 +5,7 @@ import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Wayland
 
+import "."
 import "../common"
 
 // One always-mapped background layer per screen. It owns the whole visual

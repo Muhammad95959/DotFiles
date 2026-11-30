@@ -1,3 +1,4 @@
+singleton WallpaperState 1.0 WallpaperState.qml
 singleton WallpaperManager 1.0 WallpaperManager.qml
 singleton WallpaperLibrary 1.0 WallpaperLibrary.qml
 singleton WallpaperFrames 1.0 WallpaperFrames.qml

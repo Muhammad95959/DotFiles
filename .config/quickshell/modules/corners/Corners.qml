@@ -42,7 +42,7 @@ Scope {
   function geomFor(idx, sw, sh) {
     const z = zoneAt(idx)
     if (!z) return { x: 0, y: 0, w: 100, h: 100 }
-    const gx = 10, gt = Config.barHeight + 10, gb = 10, gap = 8
+    const gx = 10, gt = Theme.barHeight + 10, gb = 10, gap = 8
     const uw = sw - gx * 2
     const uh = sh - gt - gb
     const hw = Math.round((uw - gap) / 2)
@@ -66,7 +66,7 @@ Scope {
     const z = zoneAt(idx)
     if (!z) return { x: sw / 2, y: sh / 2 }
     const ex = 112
-    const eyTop = Config.barHeight + 112
+    const eyTop = Theme.barHeight + 112
     const eyBot = sh - 112
     const cx = z.col === 0 ? ex : (z.col === 1 ? sw / 2 : sw - ex)
     const cy = z.row === 0 ? eyTop : (z.row === 1 ? sh / 2 : eyBot)
@@ -123,7 +123,7 @@ Scope {
   }
 
   function anchorFor(key, w, h, sw, sh) {
-    const gx = 10, gt = Config.barHeight + 10, gb = 10
+    const gx = 10, gt = Theme.barHeight + 10, gb = 10
     let x = gx, y = gt
     switch (key) {
     case "topleft":     x = gx;            y = gt;            break
@@ -196,10 +196,10 @@ Scope {
             }
           }
 
-          Rectangle { x: parent.width / 3; y: Config.barHeight; width: 1; height: parent.height - Config.barHeight; color: Theme.fg; opacity: 0.07 }
-          Rectangle { x: parent.width * 2 / 3; y: Config.barHeight; width: 1; height: parent.height - Config.barHeight; color: Theme.fg; opacity: 0.07 }
-          Rectangle { x: 0; y: Config.barHeight + (parent.height - Config.barHeight) / 3; width: parent.width; height: 1; color: Theme.fg; opacity: 0.07 }
-          Rectangle { x: 0; y: Config.barHeight + (parent.height - Config.barHeight) * 2 / 3; width: parent.width; height: 1; color: Theme.fg; opacity: 0.07 }
+          Rectangle { x: parent.width / 3; y: Theme.barHeight; width: 1; height: parent.height - Theme.barHeight; color: Theme.fg; opacity: 0.07 }
+          Rectangle { x: parent.width * 2 / 3; y: Theme.barHeight; width: 1; height: parent.height - Theme.barHeight; color: Theme.fg; opacity: 0.07 }
+          Rectangle { x: 0; y: Theme.barHeight + (parent.height - Theme.barHeight) / 3; width: parent.width; height: 1; color: Theme.fg; opacity: 0.07 }
+          Rectangle { x: 0; y: Theme.barHeight + (parent.height - Theme.barHeight) * 2 / 3; width: parent.width; height: 1; color: Theme.fg; opacity: 0.07 }
 
           // preview jumps in place; sliding reads as other hints flashing
           Rectangle {

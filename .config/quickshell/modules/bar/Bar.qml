@@ -69,8 +69,8 @@ Scope {
       exclusiveZone: bar.barExclusiveZone
       color: "transparent"
 
-      property int barHeight: 24
-      property int barExclusiveZone: 24
+      property int barHeight: Theme.barHeight
+      property int barExclusiveZone: Theme.barHeight
 
       property int pLauncherLeft: 8
       property int mLauncherRight: 8

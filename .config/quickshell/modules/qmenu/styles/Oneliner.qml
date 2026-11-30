@@ -33,7 +33,7 @@ PanelWindow {
 
   Rectangle {
     width: parent.width
-    height: Config.barHeight
+    height: Theme.barHeight
     anchors.top: parent.top
     color: Theme.bg
 

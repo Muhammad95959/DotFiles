@@ -305,9 +305,9 @@ Scope {
       // Anchored top-right and sized to the notification area so clicks outside pass through.
       anchors { top: true; right: true }
       // PanelWindow margins inset from screen edges
-      margins { top: Config.barHeight + root.outerMargin; right: root.outerMargin; bottom: root.outerMargin }
+      margins { top: Theme.barHeight + root.outerMargin; right: root.outerMargin; bottom: root.outerMargin }
       implicitWidth: root.notifWidth
-      implicitHeight: Math.min(col.implicitHeight, (win.screen ? win.screen.height : 1080) - Config.barHeight - root.outerMargin * 2)
+      implicitHeight: Math.min(col.implicitHeight, (win.screen ? win.screen.height : 1080) - Theme.barHeight - root.outerMargin * 2)
       visible: root.revModel.length > 0
 
       Column {
