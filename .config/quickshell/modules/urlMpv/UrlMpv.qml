@@ -64,12 +64,11 @@ Scope {
     Quickshell.execDetached(["sh", "-c", "mpv --ytdl-format=\"bestvideo[height<=" + h + "]+bestaudio/best[height<=" + h + "]\" '" + clipboardUrl.replace(/'/g, "'\\''") + "' >/dev/null 2>&1 &"])
     close()
   }
-  function move(delta) { _markKeyboard(); const n = qualities.length; let ni = selectedIndex + delta; if (ni < 0) ni = n - 1; if (ni >= n) ni = 0; selectedIndex = ni }
-  function moveNoWrap(delta) { _markKeyboard(); const n = qualities.length; const ni = selectedIndex + delta; if (ni < 0 || ni >= n) return; selectedIndex = ni }
-  function goHome() { _markKeyboard(); selectedIndex = 0 }
-  function goEnd() { _markKeyboard(); selectedIndex = qualities.length - 1 }
-  function snapPage(list, idx) { if (!list || idx < 0) return; try { list.positionViewAtIndex(Math.floor(idx / root.rowsVisible) * root.rowsVisible, ListView.Beginning) } catch (e) {} }
-  function pageMove(dir) { _markKeyboard(); const n = qualities.length; let ni = selectedIndex + dir * root.rowsVisible; if (ni < 0) ni = 0; if (ni >= n) ni = n - 1; selectedIndex = ni }
+  function move(delta) { _markKeyboard(); selectedIndex = Nav.wrap(qualities.length, selectedIndex, delta) }
+  function moveNoWrap(delta) { _markKeyboard(); selectedIndex = Nav.clamp(qualities.length, selectedIndex, delta) }
+  function goHome() { _markKeyboard(); selectedIndex = Nav.first(qualities.length) }
+  function goEnd() { _markKeyboard(); selectedIndex = Nav.last(qualities.length) }
+  function pageMove(dir) { _markKeyboard(); selectedIndex = Nav.page(qualities.length, selectedIndex, 1, root.rowsVisible, dir) }
 
   Process {
     id: clipProc
@@ -114,8 +113,6 @@ Scope {
             else if (event.key === Qt.Key_Tab) { if (event.modifiers & Qt.ShiftModifier) root.move(-1); else root.move(1); event.accepted = true }
             else if (event.key === Qt.Key_Up) { root.moveNoWrap(-1); event.accepted = true }
             else if (event.key === Qt.Key_Down) { root.moveNoWrap(1); event.accepted = true }
-            else if (event.key === Qt.Key_Left) { root.moveNoWrap(-1); event.accepted = true }
-            else if (event.key === Qt.Key_Right) { root.moveNoWrap(1); event.accepted = true }
             else if (event.key === Qt.Key_Home) { root.goHome(); event.accepted = true }
             else if (event.key === Qt.Key_End) { root.goEnd(); event.accepted = true }
             else if (event.key === Qt.Key_PageUp) { root.pageMove(-1); event.accepted = true }
@@ -189,7 +186,7 @@ Scope {
               boundsBehavior: Flickable.StopAtBounds
               model: root.qualities
               currentIndex: root.selectedIndex
-              onCurrentIndexChanged: { root.selectedIndex = currentIndex; if (currentIndex >= 0) root.snapPage(qList, currentIndex) }
+              onCurrentIndexChanged: { root.selectedIndex = currentIndex; if (currentIndex >= 0) Nav.snap(qList, currentIndex, 1, root.rowsVisible) }
               delegate: Rectangle {
                 id: del; required property var modelData; required property int index
                 width: qList.width; height: 40; radius: Theme.radiusSm

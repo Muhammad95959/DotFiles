@@ -77,8 +77,6 @@ PanelWindow {
               else if (event.key === Qt.Key_Tab) { if (event.modifiers & Qt.ShiftModifier) qmenuRoot.move(-1); else qmenuRoot.move(1); event.accepted = true }
               else if (event.key === Qt.Key_Up) { qmenuRoot.moveNoWrap(-1); event.accepted = true }
               else if (event.key === Qt.Key_Down) { qmenuRoot.moveNoWrap(1); event.accepted = true }
-              else if (event.key === Qt.Key_Left) { qmenuRoot.moveNoWrap(-1); event.accepted = true }
-              else if (event.key === Qt.Key_Right) { qmenuRoot.moveNoWrap(1); event.accepted = true }
               else if (event.key === Qt.Key_PageUp) { qmenuRoot.pageMove(-1); event.accepted = true }
               else if (event.key === Qt.Key_PageDown) { qmenuRoot.pageMove(1); event.accepted = true }
               else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
@@ -105,7 +103,7 @@ PanelWindow {
         clip: true; boundsBehavior: Flickable.StopAtBounds; spacing: 4
         model: qmenuRoot.filtered
         currentIndex: qmenuRoot.selectedIndex
-        onCurrentIndexChanged: { qmenuRoot.selectedIndex = currentIndex; if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain) }
+        onCurrentIndexChanged: { qmenuRoot.selectedIndex = currentIndex; if (currentIndex >= 0) Nav.follow(listView, currentIndex) }
         delegate: Rectangle {
           id: del
           required property var modelData

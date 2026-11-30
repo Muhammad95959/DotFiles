@@ -114,50 +114,14 @@ Scope {
     close()
   }
 
-  function moveSelection(delta) {
-    _markKeyboard()
-    const n = filteredApps.length
-    if (n === 0) return
-    let ni = selectedIndex + delta
-    if (ni < 0) ni = n - 1
-    if (ni >= n) ni = 0
-    selectedIndex = ni
-  }
+  function moveSelection(delta) { _markKeyboard(); selectedIndex = Nav.wrap(filteredApps.length, selectedIndex, delta) }
   function moveHorizontal(dir) { _markKeyboard(); moveSelection(dir) } // wrapping for Tab
-  function moveHorizontalNoWrap(dir) {
-    _markKeyboard()
-    const n = filteredApps.length; if (n === 0) return
-    const cols = columns; const row = Math.floor(selectedIndex / cols)
-    const col = selectedIndex % cols
-    const rowStart = row * cols; const rowEnd = Math.min(rowStart + cols, n) - 1
-    let nc = col + dir; if (nc < 0 || rowStart + nc > rowEnd) return
-    selectedIndex = rowStart + nc
-  }
-  function moveVerticalNoWrap(dir) {
-    _markKeyboard()
-    const n = filteredApps.length; if (n === 0) return
-    const cols = columns; const col = selectedIndex % cols
-    const row = Math.floor(selectedIndex / cols); const rows = Math.ceil(n / cols)
-    let nr = row + dir; if (nr < 0 || nr >= rows) return
-    let ni = nr * cols + col; if (ni >= n) return
-    selectedIndex = ni
-  }
-  function goHome() { _markKeyboard(); if (filteredApps.length > 0) selectedIndex = 0 }
-  function goEnd() { _markKeyboard(); const n = filteredApps.length; if (n > 0) selectedIndex = n - 1 }
+  function moveHorizontalNoWrap(dir) { _markKeyboard(); selectedIndex = Nav.row(filteredApps.length, selectedIndex, columns, dir) }
+  function moveVerticalNoWrap(dir) { _markKeyboard(); selectedIndex = Nav.column(filteredApps.length, selectedIndex, columns, dir) }
+  function goHome() { _markKeyboard(); selectedIndex = Nav.first(filteredApps.length) }
+  function goEnd() { _markKeyboard(); selectedIndex = Nav.last(filteredApps.length) }
   function pageRows() { let r = 5; try { if (grid && grid.height > 0 && grid.cellHeight > 0) r = Math.max(1, Math.ceil(grid.height / grid.cellHeight)) } catch(e) {} return r }
-  function pageMove(dir) {
-    _markKeyboard()
-    const n = filteredApps.length; if (n === 0) return
-    const cols = columns; const col = selectedIndex % cols
-    const row = Math.floor(selectedIndex / cols); const rows = Math.ceil(n / cols)
-    let nr = row + dir * pageRows(); if (nr < 0) nr = 0; if (nr >= rows) nr = rows - 1
-    let ni = nr * cols + col
-    if (ni >= n) { // incomplete last row -> stay in column if possible else clamp
-      for (let r = rows - 1; r >= 0; r--) { const cand = r * cols + col; if (cand < n) { ni = cand; break } }
-      if (ni >= n) ni = n - 1
-    }
-    selectedIndex = ni
-  }
+  function pageMove(dir) { _markKeyboard(); selectedIndex = Nav.page(filteredApps.length, selectedIndex, columns, pageRows(), dir) }
 
   LazyLoader {
     active: appGridRoot.visible
@@ -460,8 +424,7 @@ if ((event.modifiers & Qt.AltModifier) && event.key === Qt.Key_T) { appGridRoot.
               cellHeight: 104
               model: appGridRoot.filteredApps
               currentIndex: appGridRoot.selectedIndex
-              function snapPage(idx) { if (idx < 0) return; const size = appGridRoot.pageRows() * appGridRoot.columns; positionViewAtIndex(Math.floor(idx / size) * size, GridView.Beginning) }
-              onCurrentIndexChanged: { appGridRoot.selectedIndex = currentIndex; snapPage(currentIndex) }
+              onCurrentIndexChanged: { appGridRoot.selectedIndex = currentIndex; Nav.snap(grid, currentIndex, appGridRoot.columns, appGridRoot.pageRows()) }
               highlightMoveDuration: 80
               boundsBehavior: Flickable.StopAtBounds
               flickDeceleration: 6000

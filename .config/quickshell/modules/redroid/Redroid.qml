@@ -291,7 +291,8 @@ Scope {
   readonly property int currentCount: currentModel.length
   readonly property int rowH: 42
   readonly property int rowGap: 6
-  readonly property int listMaxHeight: 10 * rowH + 9 * rowGap
+  readonly property int rowsVisible: 10
+  readonly property int listMaxHeight: rowsVisible * rowH + (rowsVisible - 1) * rowGap
   readonly property int listContentHeight: currentCount === 0 ? rowH : currentCount * rowH + (currentCount - 1) * rowGap
   readonly property int listHeight: Math.min(listContentHeight, listMaxHeight)
 
@@ -565,33 +566,19 @@ Scope {
 
   function move(delta) {
     _blockHover = true
-    const n = currentCount
-    if (n === 0) return
-    let ni = selectedIndex + delta
-    if (ni < 0) ni = n - 1
-    if (ni >= n) ni = 0
-    selectedIndex = ni
+    selectedIndex = Nav.wrap(currentCount, selectedIndex, delta)
   }
 
   function moveNoWrap(delta) {
     _blockHover = true
-    const n = currentCount
-    if (n === 0) return
-    const ni = selectedIndex + delta
-    if (ni < 0 || ni >= n) return
-    selectedIndex = ni
+    selectedIndex = Nav.clamp(currentCount, selectedIndex, delta)
   }
 
   function pageMove(dir) {
     _blockHover = true
-    const n = currentCount
-    if (n === 0) return
-    const page = 8
-    let ni = selectedIndex + dir * page
-    if (ni < 0) ni = 0
-    if (ni >= n) ni = n - 1
-    selectedIndex = ni
-    try { if (typeof listView !== "undefined" && listView) listView.positionViewAtIndex(ni, ListView.Contain) } catch (e) {}
+    selectedIndex = Nav.page(currentCount, selectedIndex, 1, rowsVisible, dir)
+    const ni = selectedIndex
+    try { Nav.follow(listView, ni) } catch (e) {}
   }
 
   function openVersion(vstr, running) {
@@ -784,10 +771,6 @@ Scope {
                       root.moveNoWrap(-1); event.accepted = true
                     } else if (event.key === Qt.Key_Down) {
                       root.moveNoWrap(1); event.accepted = true
-                    } else if (event.key === Qt.Key_Left) {
-                      root.moveNoWrap(-1); event.accepted = true
-                    } else if (event.key === Qt.Key_Right) {
-                      root.moveNoWrap(1); event.accepted = true
                     } else if (event.key === Qt.Key_PageUp) {
                       root.pageMove(-1); event.accepted = true
                     } else if (event.key === Qt.Key_PageDown) {
@@ -836,7 +819,7 @@ Scope {
               currentIndex: root.selectedIndex
               onCurrentIndexChanged: {
                 root.selectedIndex = currentIndex
-                if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+                if (currentIndex >= 0) Nav.follow(listView, currentIndex)
               }
 
               delegate: Rectangle {

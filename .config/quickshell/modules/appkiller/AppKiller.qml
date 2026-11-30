@@ -88,26 +88,13 @@ Scope {
 
   property bool _blockHover: false
   function _markKeyboard() { _blockHover = true }
-  function move(delta) {
-    _markKeyboard()
-    const n = filteredApps.length; if (n===0) return
-    let ni = selectedIndex + delta; if (ni < 0) ni = n-1; if (ni >= n) ni = 0; selectedIndex = ni
-  }
-  function moveNoWrap(delta) {
-    _markKeyboard()
-    const n = filteredApps.length; if (n===0) return
-    const ni = selectedIndex + delta; if (ni<0||ni>=n) return; selectedIndex = ni
-  }
-  function snapPage(list, idx) {
-    if (!list || idx < 0) return
-    try { list.positionViewAtIndex(Math.floor(idx / killerRoot.rowsVisible) * killerRoot.rowsVisible, ListView.Beginning) } catch(e) {}
-  }
+  function move(delta) { _markKeyboard(); selectedIndex = Nav.wrap(filteredApps.length, selectedIndex, delta) }
+  function moveNoWrap(delta) { _markKeyboard(); selectedIndex = Nav.clamp(filteredApps.length, selectedIndex, delta) }
   function pageMove(dir) {
     _markKeyboard()
-    const n=filteredApps.length; if(n===0) return
-    let page = killerRoot.rowsVisible
-    let ni = selectedIndex + dir*page; if(ni<0) ni=0; if(ni>=n) ni=n-1; selectedIndex=ni
-    try { if (typeof listView !== "undefined" && listView) snapPage(listView, ni) } catch(e) {}
+    const ni = Nav.page(filteredApps.length, selectedIndex, 1, killerRoot.rowsVisible, dir)
+    selectedIndex = ni
+    try { Nav.snap(listView, ni, 1, killerRoot.rowsVisible) } catch (e) {}
   }
 
   LazyLoader {
@@ -188,8 +175,6 @@ Scope {
                     if (event.modifiers & Qt.ShiftModifier) killerRoot.move(-1); else killerRoot.move(1); event.accepted = true
                   } else if (event.key === Qt.Key_Up) { killerRoot.moveNoWrap(-1); event.accepted = true }
                   else if (event.key === Qt.Key_Down) { killerRoot.moveNoWrap(1); event.accepted = true }
-                  else if (event.key === Qt.Key_Left) { killerRoot.moveNoWrap(-1); event.accepted = true }
-                  else if (event.key === Qt.Key_Right) { killerRoot.moveNoWrap(1); event.accepted = true }
                   else if (event.key === Qt.Key_PageUp) { killerRoot.pageMove(-1); event.accepted = true }
                   else if (event.key === Qt.Key_PageDown) { killerRoot.pageMove(1); event.accepted = true }
                   else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
@@ -232,9 +217,9 @@ Scope {
             currentIndex: killerRoot.selectedIndex
             onCurrentIndexChanged: {
               killerRoot.selectedIndex = currentIndex
-              if (currentIndex >= 0) killerRoot.snapPage(listView, currentIndex)
+              Nav.snap(listView, currentIndex, 1, killerRoot.rowsVisible)
             }
-            onCountChanged: if (currentIndex >= 0) killerRoot.snapPage(listView, currentIndex)
+            onCountChanged: Nav.snap(listView, currentIndex, 1, killerRoot.rowsVisible)
             spacing: 6
             delegate: Rectangle {
               id: del

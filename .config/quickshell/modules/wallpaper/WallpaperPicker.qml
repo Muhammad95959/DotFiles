@@ -249,42 +249,19 @@ Scope {
 
   function move(delta) {
     _markKeyboard()
-    const n = filtered.length
-    if (n === 0)
-      return
-    let ni = selectedIndex + delta
-    if (ni < 0) ni = n - 1
-    if (ni >= n) ni = 0
-    selectedIndex = ni
+    selectedIndex = Nav.wrap(filtered.length, selectedIndex, delta)
   }
 
-  function moveNoWrap(delta) {
-    _markKeyboard()
-    const n = filtered.length
-    if (n === 0)
-      return
-    const ni = selectedIndex + delta
-    if (ni < 0 || ni >= n)
-      return
-    selectedIndex = ni
-  }
-
-  // Left/right stay on the current row: the cursor stops at the row's edges
-  // instead of hopping into the row above or below.
+  // Left/right stay on the current row; the live list is one column wide, so
+  // there they do nothing.
   function moveInRow(delta) {
     _markKeyboard()
-    const n = filtered.length
-    if (n === 0)
-      return
-    const cols = columns
-    const col = selectedIndex % cols
-    if (delta > 0) {
-      if (col === cols - 1 || selectedIndex + delta >= n)
-        return
-    } else if (col === 0) {
-      return
-    }
-    selectedIndex += delta
+    selectedIndex = Nav.row(filtered.length, selectedIndex, columns, delta)
+  }
+
+  function moveInColumn(delta) {
+    _markKeyboard()
+    selectedIndex = Nav.column(filtered.length, selectedIndex, columns, delta)
   }
 
   // Reported by the inner GridView (outer functions cannot see its ids).
@@ -298,29 +275,11 @@ Scope {
 
   function pageMove(dir) {
     _markKeyboard()
-    const n = filtered.length
-    if (n === 0)
-      return
-    const cols = columns
-    const col = selectedIndex % cols
-    const row = Math.floor(selectedIndex / cols)
-    const rows = Math.ceil(n / cols)
-    let nr = row + dir * pageRows()
-    if (nr < 0) nr = 0
-    if (nr >= rows) nr = rows - 1
-    let ni = nr * cols + col
-    if (ni >= n) {
-      for (let r = rows - 1; r >= 0; r--) {
-        const cand = r * cols + col
-        if (cand < n) { ni = cand; break }
-      }
-      if (ni >= n) ni = n - 1
-    }
-    selectedIndex = ni
+    selectedIndex = Nav.page(filtered.length, selectedIndex, columns, pageRows(), dir)
   }
 
-  function goHome() { _markKeyboard(); if (filtered.length > 0) selectedIndex = 0 }
-  function goEnd() { _markKeyboard(); if (filtered.length > 0) selectedIndex = filtered.length - 1 }
+  function goHome() { _markKeyboard(); selectedIndex = Nav.first(filtered.length) }
+  function goEnd() { _markKeyboard(); selectedIndex = Nav.last(filtered.length) }
 
   onQueryChanged: selectedIndex = 0
   onSelectedCategoryChanged: selectedIndex = 0
@@ -526,10 +485,10 @@ Scope {
                       if (event.modifiers & Qt.ShiftModifier) root.move(-1)
                       else root.move(1)
                       event.accepted = true
-                    } else if (event.key === Qt.Key_Down) { root.moveNoWrap(root.columns); event.accepted = true }
-                    else if (event.key === Qt.Key_Up) { root.moveNoWrap(-root.columns); event.accepted = true }
-                    else if (event.key === Qt.Key_Right) { root.moveInRow(1); event.accepted = true }
-                    else if (event.key === Qt.Key_Left) { root.moveInRow(-1); event.accepted = true }
+                    } else if (event.key === Qt.Key_Down) { root.moveInColumn(1); event.accepted = true }
+                    else if (event.key === Qt.Key_Up) { root.moveInColumn(-1); event.accepted = true }
+                    else if (!root.liveMode && event.key === Qt.Key_Right) { root.moveInRow(1); event.accepted = true }
+                    else if (!root.liveMode && event.key === Qt.Key_Left) { root.moveInRow(-1); event.accepted = true }
                     else if (event.key === Qt.Key_Home) { root.goHome(); event.accepted = true }
                     else if (event.key === Qt.Key_End) { root.goEnd(); event.accepted = true }
                     else if (event.key === Qt.Key_PageUp) { root.pageMove(-1); event.accepted = true }
@@ -672,20 +631,13 @@ Scope {
 
                 // The grid moves in whole pages: the view snaps to the page
                 // that holds the cursor instead of scrolling a row at a time.
-                function snapPage(idx) {
-                  if (idx < 0) return
-                  const size = root.pageRows() * root.columns
-                  positionViewAtIndex(Math.floor(idx / size) * size, GridView.Beginning)
-                }
                 // First paint has to be on the right page: the panel is rebuilt
                 // on every open, and waiting for the index would show page 0
                 // for a frame.
                 function positionNow() {
                   const rows = root.pageRows()
-                  const cols = root.columns
-                  if (rows <= 0 || cols <= 0) return
-                  const page = Math.floor(Math.max(0, currentIndex) / (rows * cols))
-                  positionViewAtIndex(page * rows * cols, GridView.Beginning)
+                  if (rows <= 0 || root.columns <= 0) return
+                  Nav.snap(grid, Math.max(0, currentIndex), root.columns, rows)
                 }
                 Component.onCompleted: positionNow()
                 onCountChanged: positionNow()
@@ -696,7 +648,7 @@ Scope {
                     return
                   }
                   root._pendingSync = false
-                  if (root.visible) snapPage(currentIndex)
+                  if (root.visible) Nav.snap(grid, currentIndex, root.columns, root.pageRows())
                 }
                 // The panel is mapped once the cursor is on the right page, so
                 // the first visible frame is already the correct one.

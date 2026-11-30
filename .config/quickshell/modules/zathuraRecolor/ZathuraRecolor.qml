@@ -17,6 +17,7 @@ Scope {
   property var allEntries: []
   property string _accum: ""
   property bool _blockHover: false
+  readonly property int rowsVisible: 7
   readonly property var filtered: {
     const q = query.toLowerCase().trim()
     if (q === "")
@@ -44,9 +45,9 @@ Scope {
     Quickshell.execDetached(["sh", "-c", "p=\"$HOME/.config/zathura/colors/" + safe + ".conf\"; [ -f \"$p\" ] && cp \"$p\" \"$HOME/.config/zathura/colors.conf\" && wtype -d 25 \":source\" -k return -k escape -s 25 -M ctrl r 2>/dev/null || true"])
     close()
   }
-  function move(delta) { _markKeyboard(); const n = filtered.length; if (n === 0) return; let ni = selectedIndex + delta; if (ni < 0) ni = n - 1; if (ni >= n) ni = 0; selectedIndex = ni }
-  function moveNoWrap(delta) { _markKeyboard(); const n = filtered.length; if (n === 0) return; const ni = selectedIndex + delta; if (ni < 0 || ni >= n) return; selectedIndex = ni }
-  function pageMove(dir) { _markKeyboard(); const n = filtered.length; if (n === 0) return; let ni = selectedIndex + dir * 10; if (ni < 0) ni = 0; if (ni >= n) ni = n - 1; selectedIndex = ni }
+  function move(delta) { _markKeyboard(); selectedIndex = Nav.wrap(filtered.length, selectedIndex, delta) }
+  function moveNoWrap(delta) { _markKeyboard(); selectedIndex = Nav.clamp(filtered.length, selectedIndex, delta) }
+  function pageMove(dir) { _markKeyboard(); selectedIndex = Nav.page(filtered.length, selectedIndex, 1, rowsVisible, dir) }
 
   onQueryChanged: selectedIndex = 0
   onVisibleChanged: { if (visible) { query = ""; selectedIndex = 0; _blockHover = true } else { query = ""; selectedIndex = 0 } }
@@ -112,8 +113,6 @@ Scope {
                     else if (event.key === Qt.Key_Tab) { if (event.modifiers & Qt.ShiftModifier) root.move(-1); else root.move(1); event.accepted = true }
                     else if (event.key === Qt.Key_Up) { root.moveNoWrap(-1); event.accepted = true }
                     else if (event.key === Qt.Key_Down) { root.moveNoWrap(1); event.accepted = true }
-                    else if (event.key === Qt.Key_Left) { root.moveNoWrap(-1); event.accepted = true }
-                    else if (event.key === Qt.Key_Right) { root.moveNoWrap(1); event.accepted = true }
                     else if (event.key === Qt.Key_PageUp) { root.pageMove(-1); event.accepted = true }
                     else if (event.key === Qt.Key_PageDown) { root.pageMove(1); event.accepted = true }
                     else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { root.activateAt(root.selectedIndex); event.accepted = true }
@@ -126,7 +125,7 @@ Scope {
 
             ListView {
               id: listView; Layout.fillWidth: true; Layout.preferredHeight: Math.min(320, Math.max(1, root.filtered.length) * 42); Layout.fillHeight: false; clip: true; boundsBehavior: Flickable.StopAtBounds; spacing: 6; model: root.filtered; currentIndex: root.selectedIndex
-              onCurrentIndexChanged: { root.selectedIndex = currentIndex; if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain) }
+              onCurrentIndexChanged: { root.selectedIndex = currentIndex; if (currentIndex >= 0) Nav.follow(listView, currentIndex) }
               delegate: Rectangle {
                 id: del; required property var modelData; required property int index; width: listView.width; height: 36; radius: Theme.radiusSm; color: root.selectedIndex === index ? Theme.surfaceHover : Theme.surface; border.color: root.selectedIndex === index ? Qt.alpha(Theme.fg, 0.33) : Theme.border; border.width: 1
                 RowLayout {

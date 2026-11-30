@@ -303,23 +303,15 @@ Scope {
 
   function move(delta) {
     clearHold()
-    const n = filtered.length; if (n === 0) return
-    let ni = selectedIndex + delta; if (ni < 0) ni = n - 1; if (ni >= n) ni = 0; selectedIndex = ni
+    selectedIndex = Nav.wrap(filtered.length, selectedIndex, delta)
   }
   function moveNoWrap(delta) {
     clearHold()
-    const n = filtered.length; if (n === 0) return
-    const ni = selectedIndex + delta; if (ni < 0 || ni >= n) return; selectedIndex = ni
+    selectedIndex = Nav.clamp(filtered.length, selectedIndex, delta)
   }
   function pageMove(dir) {
     clearHold()
-    const n = filtered.length; if (n === 0) return
-    const page = root.visibleRows
-    let ni = selectedIndex + dir * page; if (ni < 0) ni = 0; if (ni >= n) ni = n - 1; selectedIndex = ni
-  }
-  function snapPage(list, idx) {
-    if (!list || idx < 0 || !root._everLoaded) return
-    try { list.positionViewAtIndex(Math.floor(idx / root.visibleRows) * root.visibleRows, ListView.Beginning) } catch (e) {}
+    selectedIndex = Nav.page(filtered.length, selectedIndex, 1, root.visibleRows, dir)
   }
 
   function handleKey(event) {
@@ -430,8 +422,6 @@ Scope {
                     }
                     else if (event.key === Qt.Key_Up) { root.moveNoWrap(-1); event.accepted = true }
                     else if (event.key === Qt.Key_Down) { root.moveNoWrap(1); event.accepted = true }
-                    else if (event.key === Qt.Key_Left) { root.moveNoWrap(-1); event.accepted = true }
-                    else if (event.key === Qt.Key_Right) { root.moveNoWrap(1); event.accepted = true }
                     else if (event.key === Qt.Key_PageUp) { root.pageMove(-1); event.accepted = true }
                     else if (event.key === Qt.Key_PageDown) { root.pageMove(1); event.accepted = true }
                     else if (event.key === Qt.Key_Delete) {
@@ -466,12 +456,12 @@ Scope {
                 spacing: root.listSpacing
                 model: root.filtered
                 currentIndex: root.selectedIndex
-                onCountChanged: { if (count > 0) root.snapPage(listView, root.selectedIndex) }
+                onCountChanged: { if (count > 0 && root._everLoaded) Nav.snap(listView, root.selectedIndex, 1, root.visibleRows) }
                 onContentHeightChanged: {
-                  if (root._wantCy > 0) root.snapPage(listView, root.selectedIndex)
+                  if (root._wantCy > 0 && root._everLoaded) Nav.snap(listView, root.selectedIndex, 1, root.visibleRows)
                 }
                 onContentYChanged: {
-                  if (root._wantCy > 0 && Math.round(contentY) === 0) root.snapPage(listView, root.selectedIndex)
+                  if (root._wantCy > 0 && root._everLoaded && Math.round(contentY) === 0) Nav.snap(listView, root.selectedIndex, 1, root.visibleRows)
                   else if (root._wantCy >= 0 && Math.round(contentY) === root._wantCy) root._wantCy = -1
                 }
                 footer: Item {
@@ -492,7 +482,7 @@ Scope {
                   } else {
                     root.selectedIndex = currentIndex
                   }
-                  root.snapPage(listView, currentIndex)
+                  if (root._everLoaded) Nav.snap(listView, currentIndex, 1, root.visibleRows)
                 }
                 delegate: Rectangle {
                   id: del

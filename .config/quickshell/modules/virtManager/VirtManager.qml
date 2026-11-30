@@ -147,13 +147,13 @@ Scope {
   }
 
   function move(delta){
-    _markKeyboard(); const n=currentCount; if(n===0)return; let ni=selectedIndex+delta; if(ni<0) ni=n-1; if(ni>=n) ni=0; selectedIndex=ni
+    _markKeyboard(); selectedIndex = Nav.wrap(currentCount, selectedIndex, delta)
   }
   function moveNoWrap(delta){
-    _markKeyboard(); const n=currentCount; if(n===0)return; const ni=selectedIndex+delta; if(ni<0||ni>=n) return; selectedIndex=ni
+    _markKeyboard(); selectedIndex = Nav.clamp(currentCount, selectedIndex, delta)
   }
   function pageMove(dir){
-    _markKeyboard(); const n=currentCount; if(n===0)return; let page=10; try{ const h=listView?listView.height:0; if(h>0) page=Math.max(1, Math.floor(h/42))}catch(e){} let ni=selectedIndex+dir*page; if(ni<0) ni=0; if(ni>=n) ni=n-1; selectedIndex=ni; try{ if(typeof listView!=="undefined"&&listView) listView.positionViewAtIndex(ni, ListView.Contain)}catch(e){}
+    _markKeyboard(); if(currentCount===0)return; let rows=10; try{ const h=listView?listView.height:0; if(h>0) rows=Math.max(1, Math.floor(h/42))}catch(e){} selectedIndex = Nav.page(currentCount, selectedIndex, 1, rows, dir); const ni=selectedIndex; try{ Nav.follow(listView, ni) }catch(e){}
   }
 
   LazyLoader {
@@ -208,8 +208,6 @@ Scope {
                   else if(event.key===Qt.Key_Tab){ if(event.modifiers & Qt.ShiftModifier) root.move(-1); else root.move(1); event.accepted=true }
                   else if(event.key===Qt.Key_Up){ root.moveNoWrap(-1); event.accepted=true}
                   else if(event.key===Qt.Key_Down){ root.moveNoWrap(1); event.accepted=true}
-                  else if(event.key===Qt.Key_Left){ root.moveNoWrap(-1); event.accepted=true}
-                  else if(event.key===Qt.Key_Right){ root.moveNoWrap(1); event.accepted=true}
                   else if(event.key===Qt.Key_PageUp){ root.pageMove(-1); event.accepted=true}
                   else if(event.key===Qt.Key_PageDown){ root.pageMove(1); event.accepted=true}
                   else if(event.key===Qt.Key_Return||event.key===Qt.Key_Enter){ root.onAccepted(); event.accepted=true}
@@ -224,7 +222,7 @@ Scope {
             id: listView; Layout.fillWidth:true; Layout.preferredHeight: { const n = root.stage==="vms" ? root.vmEntries : root.actions.length; return n * root.entryHeight + (n - 1) * root.entryGap } Layout.fillHeight:false; clip:true; boundsBehavior:Flickable.StopAtBounds; spacing: root.entryGap
             model: root.stage==="vms" ? root.filteredVms : root.filteredActions
             currentIndex: root.selectedIndex
-            onCurrentIndexChanged:{ root.selectedIndex=currentIndex; if(currentIndex>=0) positionViewAtIndex(currentIndex, ListView.Contain) }
+            onCurrentIndexChanged:{ root.selectedIndex=currentIndex; if(currentIndex>=0) Nav.follow(listView, currentIndex) }
             delegate: Rectangle{
               id: del; required property var modelData; required property int index; width:listView.width; height: root.entryHeight; radius:Theme.radiusSm; color: root.selectedIndex===index?Theme.surfaceHover:Theme.surface; border.color: root.selectedIndex===index?Qt.alpha(Theme.fg,0.33):Theme.border; border.width:1
               RowLayout{

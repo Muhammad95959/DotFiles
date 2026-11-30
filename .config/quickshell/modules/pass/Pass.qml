@@ -234,29 +234,15 @@ Scope {
     }
     function move(delta) {
         _markKeyboard()
-        if (_showFieldPicker) {
-            const n = filteredFields.length; if (n === 0) return
-            let ni = _fieldIndex + delta; if (ni < 0) ni = n - 1; if (ni >= n) ni = 0; _fieldIndex = ni; return
-        }
-        if (_showActions) {
-            const n = filteredActions.length; if (n === 0) return
-            let ni = actionIndex + delta; if (ni < 0) ni = n - 1; if (ni >= n) ni = 0; actionIndex = ni; return
-        }
-        const n = filtered.length; if (n === 0) return
-        let ni = selectedIndex + delta; if (ni < 0) ni = n - 1; if (ni >= n) ni = 0; selectedIndex = ni
+        if (_showFieldPicker) { _fieldIndex = Nav.wrap(filteredFields.length, _fieldIndex, delta); return }
+        if (_showActions) { actionIndex = Nav.wrap(filteredActions.length, actionIndex, delta); return }
+        selectedIndex = Nav.wrap(filtered.length, selectedIndex, delta)
     }
     function moveNoWrap(delta) {
         _markKeyboard()
-        if (_showFieldPicker) {
-            const n = filteredFields.length; if (n === 0) return
-            const ni = _fieldIndex + delta; if (ni < 0 || ni >= n) return; _fieldIndex = ni; return
-        }
-        if (_showActions) {
-            const n = filteredActions.length; if (n === 0) return
-            const ni = actionIndex + delta; if (ni < 0 || ni >= n) return; actionIndex = ni; return
-        }
-        const n = filtered.length; if (n === 0) return
-        const ni = selectedIndex + delta; if (ni < 0 || ni >= n) return; selectedIndex = ni
+        if (_showFieldPicker) { _fieldIndex = Nav.clamp(filteredFields.length, _fieldIndex, delta); return }
+        if (_showActions) { actionIndex = Nav.clamp(filteredActions.length, actionIndex, delta); return }
+        selectedIndex = Nav.clamp(filtered.length, selectedIndex, delta)
     }
     function nextStore() {
         if (_roots.length <= 1) return
@@ -332,24 +318,13 @@ Scope {
         query = ""
         clearSearchToken++
     }
-    function snapPage(list, idx) {
-        if (!list || idx < 0) return
-        try { list.positionViewAtIndex(Math.floor(idx / root.rowsVisible) * root.rowsVisible, ListView.Beginning) } catch (e) {}
-    }
     function pageMove(dir) {
         _markKeyboard()
-        let page = root.rowsVisible
-        if (_showFieldPicker) {
-            const n = filteredFields.length; if (n === 0) return
-            let ni = _fieldIndex + dir * page; if (ni < 0) ni = 0; if (ni >= n) ni = n - 1; _fieldIndex = ni; return
-        }
-        if (_showActions) {
-            const n = filteredActions.length; if (n === 0) return
-            let ni = actionIndex + dir * page; if (ni < 0) ni = 0; if (ni >= n) ni = n - 1; actionIndex = ni; return
-        }
-        const n = filtered.length; if (n === 0) return
-        let ni = selectedIndex + dir * page; if (ni < 0) ni = 0; if (ni >= n) ni = n - 1; selectedIndex = ni
-        try { if (typeof listView !== "undefined" && listView) snapPage(listView, ni) } catch (e) {}
+        if (_showFieldPicker) { _fieldIndex = Nav.page(filteredFields.length, _fieldIndex, 1, root.rowsVisible, dir); return }
+        if (_showActions) { actionIndex = Nav.page(filteredActions.length, actionIndex, 1, root.rowsVisible, dir); return }
+        const ni = Nav.page(filtered.length, selectedIndex, 1, root.rowsVisible, dir)
+        selectedIndex = ni
+        try { Nav.snap(listView, ni, 1, root.rowsVisible) } catch (e) {}
     }
     function parseShowOutput(text) {
         const raw = String(text || "")
@@ -1000,8 +975,6 @@ Scope {
                                         else if (event.key === Qt.Key_Tab) { if (event.modifiers & Qt.ShiftModifier) root.move(-1); else root.move(1); event.accepted = true }
                                         else if (event.key === Qt.Key_Up) { root.moveNoWrap(-1); event.accepted = true }
                                         else if (event.key === Qt.Key_Down) { root.moveNoWrap(1); event.accepted = true }
-                                        else if (event.key === Qt.Key_Left) { root.moveNoWrap(-1); event.accepted = true }
-                                        else if (event.key === Qt.Key_Right) { root.moveNoWrap(1); event.accepted = true }
                                         else if (event.key === Qt.Key_PageUp) { root.pageMove(-1); event.accepted = true }
                                         else if (event.key === Qt.Key_PageDown) { root.pageMove(1); event.accepted = true }
                                         else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
@@ -1055,7 +1028,7 @@ Scope {
                                     currentIndex: root.selectedIndex
                                     onCurrentIndexChanged: {
                                         root.selectedIndex = currentIndex
-                                        if (currentIndex >= 0) root.snapPage(listView, currentIndex)
+                                        Nav.snap(listView, currentIndex, 1, root.rowsVisible)
                                     }
                                     delegate: Rectangle {
                                         id: del
@@ -1123,7 +1096,7 @@ Scope {
                                 spacing: 4
                                 model: root.filteredActions
                                 currentIndex: root.actionIndex
-                                onCurrentIndexChanged: { root.actionIndex = currentIndex; if (currentIndex >= 0) root.snapPage(actionList, currentIndex) }
+                                onCurrentIndexChanged: { root.actionIndex = currentIndex; Nav.snap(actionList, currentIndex, 1, root.rowsVisible) }
                                 delegate: Rectangle {
                                     id: ad
                                     required property var modelData
@@ -1182,7 +1155,7 @@ Scope {
                                 spacing: 4
                                 model: root.filteredFields
                                 currentIndex: root._fieldIndex
-                                onCurrentIndexChanged: { root._fieldIndex = currentIndex; if (currentIndex >= 0) root.snapPage(fieldList, currentIndex) }
+                                onCurrentIndexChanged: { root._fieldIndex = currentIndex; Nav.snap(fieldList, currentIndex, 1, root.rowsVisible) }
                                 delegate: Rectangle {
                                     id: fd
                                     required property var modelData

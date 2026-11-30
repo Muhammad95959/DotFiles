@@ -75,12 +75,14 @@ PanelWindow {
               if (event.key === Qt.Key_Escape) { qmenuRoot.cancelled(); qmenuRoot.close(); event.accepted = true }
               else if (event.key === Qt.Key_Backtab) { qmenuRoot.move(-1); event.accepted = true }
               else if (event.key === Qt.Key_Tab) { if (event.modifiers & Qt.ShiftModifier) qmenuRoot.move(-1); else qmenuRoot.move(1); event.accepted = true }
-              else if (event.key === Qt.Key_Right) { qmenuRoot.moveNoWrap(1); event.accepted = true }
-              else if (event.key === Qt.Key_Left) { qmenuRoot.moveNoWrap(-1); event.accepted = true }
-              else if (event.key === Qt.Key_Down) { qmenuRoot.moveNoWrap(1); event.accepted = true }
-              else if (event.key === Qt.Key_Up) { qmenuRoot.moveNoWrap(-1); event.accepted = true }
-              else if (event.key === Qt.Key_PageUp) { qmenuRoot.pageMove(-1); event.accepted = true }
-              else if (event.key === Qt.Key_PageDown) { qmenuRoot.pageMove(1); event.accepted = true }
+              // No list, no navigation: an input-only menu (Translate) leaves the
+              // arrows to the text caret instead of swallowing them.
+              else if (event.key === Qt.Key_Right && !inputOnly) { qmenuRoot.moveNoWrap(1); event.accepted = true }
+              else if (event.key === Qt.Key_Left && !inputOnly) { qmenuRoot.moveNoWrap(-1); event.accepted = true }
+              else if (event.key === Qt.Key_Down && !inputOnly) { qmenuRoot.moveNoWrap(1); event.accepted = true }
+              else if (event.key === Qt.Key_Up && !inputOnly) { qmenuRoot.moveNoWrap(-1); event.accepted = true }
+              else if (event.key === Qt.Key_PageUp && !inputOnly) { qmenuRoot.pageMove(-1); event.accepted = true }
+              else if (event.key === Qt.Key_PageDown && !inputOnly) { qmenuRoot.pageMove(1); event.accepted = true }
             }
             Text {
               anchors.left: parent.left
@@ -97,6 +99,7 @@ PanelWindow {
       }
 
       ListView {
+        id: listView
         visible: !inputOnly
         Layout.fillWidth: true
         Layout.fillHeight: true
@@ -106,7 +109,7 @@ PanelWindow {
         spacing: 0
         model: qmenuRoot.filtered
         currentIndex: qmenuRoot.selectedIndex
-        onCurrentIndexChanged: { if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain) }
+        onCurrentIndexChanged: { if (currentIndex >= 0) Nav.follow(listView, currentIndex) }
         LayoutMirroring.enabled: false
         delegate: Rectangle {
           id: del

@@ -308,36 +308,23 @@ Scope {
   }
 
   function move(delta) {
-    const n = _entries.length
-    if (n === 0) return
     _pinTop = false
-    let ni = selectedIndex + delta
-    if (ni < 0) ni = n - 1
-    if (ni >= n) ni = 0
-    selectedIndex = ni
+    selectedIndex = Nav.wrap(_entries.length, selectedIndex, delta)
   }
 
   function moveNoWrap(delta) {
-    const n = _entries.length
-    if (n === 0) return
     _pinTop = false
-    const ni = selectedIndex + delta
-    if (ni < 0 || ni >= n) return
-    selectedIndex = ni
+    selectedIndex = Nav.clamp(_entries.length, selectedIndex, delta)
   }
 
   function moveTo(i) {
-    const n = _entries.length
-    if (n === 0) return
     _pinTop = false
-    selectedIndex = Math.max(0, Math.min(i, n - 1))
+    selectedIndex = Nav.at(_entries.length, i)
   }
 
   function pageMove(dir) {
-    const n = _entries.length
-    if (n === 0) return
     _pinTop = false
-    selectedIndex = Math.max(0, Math.min(selectedIndex + dir * visibleRows, n - 1))
+    selectedIndex = Nav.page(_entries.length, selectedIndex, 1, visibleRows, dir)
   }
 
   onSelectedIndexChanged: {

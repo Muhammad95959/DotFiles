@@ -5,6 +5,7 @@ import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
 
+import "../common"
 import "styles"
 
 Scope {
@@ -19,6 +20,8 @@ Scope {
   property string query: ""
   property int selectedIndex: 0
   property bool _blockHover: false
+  // Both styles show six rows of the list at once.
+  readonly property int rowsVisible: 6
   readonly property var filtered: {
     const q = query.toLowerCase().trim()
     const src = Array.isArray(items) ? items : []
@@ -103,9 +106,9 @@ Scope {
     root.accepted(t, -1)
     forceClose()
   }
-  function move(delta) { _markKeyboard(); const n = filtered.length; if (n === 0) return; let ni = selectedIndex + delta; if (ni < 0) ni = n - 1; if (ni >= n) ni = 0; selectedIndex = ni }
-  function moveNoWrap(delta) { _markKeyboard(); const n = filtered.length; if (n === 0) return; const ni = selectedIndex + delta; if (ni < 0 || ni >= n) return; selectedIndex = ni }
-  function pageMove(dir) { _markKeyboard(); const n = filtered.length; if (n === 0) return; let ni = selectedIndex + dir * 6; if (ni < 0) ni = 0; if (ni >= n) ni = n - 1; selectedIndex = ni }
+  function move(delta) { _markKeyboard(); selectedIndex = Nav.wrap(filtered.length, selectedIndex, delta) }
+  function moveNoWrap(delta) { _markKeyboard(); selectedIndex = Nav.clamp(filtered.length, selectedIndex, delta) }
+  function pageMove(dir) { _markKeyboard(); selectedIndex = Nav.page(filtered.length, selectedIndex, 1, rowsVisible, dir) }
 
   onQueryChanged: selectedIndex = 0
   onVisibleChanged: { if (visible) { query = ""; selectedIndex = 0; _blockHover = true } else { query = ""; selectedIndex = 0 } }

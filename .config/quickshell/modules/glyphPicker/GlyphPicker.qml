@@ -142,50 +142,15 @@ Scope {
     close()
   }
 
-  function move(delta) { _markKeyboard(); const n = filtered.length; if (n === 0) return; let ni = selectedIndex + delta; if (ni < 0) ni = n - 1; if (ni >= n) ni = 0; selectedIndex = ni }
-  function moveNoWrap(delta) { _markKeyboard(); const n = filtered.length; if (n === 0) return; const ni = selectedIndex + delta; if (ni < 0 || ni >= n) return; selectedIndex = ni }
-  function moveHorizontalNoWrap(dir) {
-    _markKeyboard()
-    const n = filtered.length; if (n === 0) return
-    const cols = _effectiveCols(); const row = Math.floor(selectedIndex / cols)
-    const col = selectedIndex % cols
-    const rowStart = row * cols; const rowEnd = Math.min(rowStart + cols, n) - 1
-    let nc = col + dir; if (nc < 0 || rowStart + nc > rowEnd) return
-    selectedIndex = rowStart + nc
-  }
-  function moveVerticalNoWrap(dir) {
-    _markKeyboard()
-    const n = filtered.length; if (n === 0) return
-    const cols = _effectiveCols(); const col = selectedIndex % cols
-    const row = Math.floor(selectedIndex / cols); const rows = Math.ceil(n / cols)
-    let nr = row + dir; if (nr < 0 || nr >= rows) return
-    let ni = nr * cols + col; if (ni >= n) return
-    selectedIndex = ni
-  }
-  function moveHorizontalWrap(dir) {
-    _markKeyboard()
-    const n = filtered.length; if (n === 0) return
-    let ni = selectedIndex + dir
-    if (ni < 0) ni = n - 1
-    if (ni >= n) ni = 0
-    selectedIndex = ni
-  }
-  function goHome() { _markKeyboard(); if (filtered.length > 0) selectedIndex = 0 }
-  function goEnd() { _markKeyboard(); const n = filtered.length; if (n > 0) selectedIndex = n - 1 }
+  function move(delta) { _markKeyboard(); selectedIndex = Nav.wrap(filtered.length, selectedIndex, delta) }
+  function moveNoWrap(delta) { _markKeyboard(); selectedIndex = Nav.clamp(filtered.length, selectedIndex, delta) }
+  function moveHorizontalNoWrap(dir) { _markKeyboard(); selectedIndex = Nav.row(filtered.length, selectedIndex, _effectiveCols(), dir) }
+  function moveVerticalNoWrap(dir) { _markKeyboard(); selectedIndex = Nav.column(filtered.length, selectedIndex, _effectiveCols(), dir) }
+  function moveHorizontalWrap(dir) { _markKeyboard(); selectedIndex = Nav.wrap(filtered.length, selectedIndex, dir) }
+  function goHome() { _markKeyboard(); selectedIndex = Nav.first(filtered.length) }
+  function goEnd() { _markKeyboard(); selectedIndex = Nav.last(filtered.length) }
   function pageRows() { let r = 3; try { if (grid && grid.height > 0 && grid.cellHeight > 0) r = Math.max(1, Math.ceil(grid.height / grid.cellHeight)) } catch (e) {} return r }
-  function pageMove(dir) {
-    _markKeyboard()
-    const n = filtered.length; if (n === 0) return
-    const cols = _effectiveCols(); const col = selectedIndex % cols
-    const row = Math.floor(selectedIndex / cols); const rows = Math.ceil(n / cols)
-    let nr = row + dir * pageRows(); if (nr < 0) nr = 0; if (nr >= rows) nr = rows - 1
-    let ni = nr * cols + col
-    if (ni >= n) {
-      for (let r = rows - 1; r >= 0; r--) { const cand = r * cols + col; if (cand < n) { ni = cand; break } }
-      if (ni >= n) ni = n - 1
-    }
-    selectedIndex = ni
-  }
+  function pageMove(dir) { _markKeyboard(); selectedIndex = Nav.page(filtered.length, selectedIndex, _effectiveCols(), pageRows(), dir) }
 
   Process {
     id: emojiProc
@@ -514,8 +479,7 @@ Scope {
               cellHeight: 154
               model: root.filtered
               currentIndex: root.selectedIndex
-              function snapPage(idx) { if (idx < 0) return; const size = root.pageRows() * root._effectiveCols(); positionViewAtIndex(Math.floor(idx / size) * size, GridView.Beginning) }
-              onCurrentIndexChanged: { root.selectedIndex = currentIndex; snapPage(currentIndex) }
+              onCurrentIndexChanged: { root.selectedIndex = currentIndex; Nav.snap(grid, currentIndex, root._effectiveCols(), root.pageRows()) }
               highlightMoveDuration: 80
               boundsBehavior: Flickable.StopAtBounds
               flickDeceleration: 6000

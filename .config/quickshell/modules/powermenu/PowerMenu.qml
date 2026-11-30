@@ -38,45 +38,16 @@ Scope {
     { label: "Poweroff",    icon: "", hint: "P", key: Qt.Key_P, cmd: ["systemctl", "poweroff"] }
   ]
 
-  function move(dir) {
-    _markKeyboard()
-    const n = actions.length
-    let ni = selectedIndex + dir
-    if (ni < 0) ni = n - 1
-    if (ni >= n) ni = 0
-    selectedIndex = ni
-  }
+  function move(dir) { _markKeyboard(); selectedIndex = Nav.wrap(actions.length, selectedIndex, dir) }
   function moveHorizontal(dir) { _markKeyboard(); move(dir) }
-  function moveHorizontalNoWrap(dir) {
-    _markKeyboard()
-    const n = actions.length; if (n === 0) return
-    const cols = columns; const row = Math.floor(selectedIndex / cols)
-    const col = selectedIndex % cols
-    const rowStart = row * cols; const rowEnd = Math.min(rowStart + cols, n) - 1
-    let nc = col + dir; if (nc < 0 || rowStart + nc > rowEnd) return
-    selectedIndex = rowStart + nc
-  }
-  function moveVerticalNoWrap(dir) {
-    _markKeyboard()
-    const n = actions.length; if (n === 0) return
-    const cols = columns; const col = selectedIndex % cols
-    const row = Math.floor(selectedIndex / cols); const rows = Math.ceil(n / cols)
-    let nr = row + dir; if (nr < 0 || nr >= rows) return
-    let ni = nr * cols + col; if (ni >= n) return
-    selectedIndex = ni
-  }
-  function goHome() { _markKeyboard(); if (actions.length > 0) selectedIndex = 0 }
-  function goEnd() { _markKeyboard(); const n = actions.length; if (n > 0) selectedIndex = n - 1 }
+  function moveHorizontalNoWrap(dir) { _markKeyboard(); selectedIndex = Nav.row(actions.length, selectedIndex, columns, dir) }
+  function moveVerticalNoWrap(dir) { _markKeyboard(); selectedIndex = Nav.column(actions.length, selectedIndex, columns, dir) }
+  function goHome() { _markKeyboard(); selectedIndex = Nav.first(actions.length) }
+  function goEnd() { _markKeyboard(); selectedIndex = Nav.last(actions.length) }
+  // Every row fits on screen, so a page is the whole row set.
   function pageMove(dir) {
     _markKeyboard()
-    const n = actions.length; if (n === 0) return
-    const cols = columns; const col = selectedIndex % cols
-    const row = Math.floor(selectedIndex / cols); const rows = Math.ceil(n / cols)
-    const pageRows = 2
-    let nr = row + dir * pageRows; if (nr < 0) nr = 0; if (nr >= rows) nr = rows - 1
-    let ni = nr * cols + col
-    if (ni >= n) { for (let r = rows - 1; r >= 0; r--) { const cand = r * cols + col; if (cand < n) { ni = cand; break } } if (ni >= n) ni = n - 1 }
-    selectedIndex = ni
+    selectedIndex = Nav.page(actions.length, selectedIndex, columns, Math.ceil(actions.length / columns), dir)
   }
 
   onVisibleChanged: { if (visible) { selectedIndex = 0; _blockHover = true; uptimeProc.running = true } }

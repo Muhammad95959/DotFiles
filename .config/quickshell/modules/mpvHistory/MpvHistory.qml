@@ -85,20 +85,13 @@ Scope {
     Quickshell.execDetached(["mpv", e.path])
     close()
   }
-  function move(delta) {
-    _markKeyboard(); const n = filtered.length; if (n===0) return
-    let ni = selectedIndex + delta; if (ni < 0) ni = n-1; if (ni >= n) ni = 0; selectedIndex = ni
-  }
-  function moveNoWrap(delta) {
-    _markKeyboard(); const n = filtered.length; if (n===0) return
-    const ni = selectedIndex + delta; if (ni < 0 || ni >= n) return; selectedIndex = ni
-  }
-  function snapPage(list, idx){ if(!list||idx<0) return; try{ list.positionViewAtIndex(Math.floor(idx / root.rowsVisible) * root.rowsVisible, ListView.Beginning) }catch(e){} }
+  function move(delta) { _markKeyboard(); selectedIndex = Nav.wrap(filtered.length, selectedIndex, delta) }
+  function moveNoWrap(delta) { _markKeyboard(); selectedIndex = Nav.clamp(filtered.length, selectedIndex, delta) }
   function pageMove(dir) {
-    _markKeyboard(); const n=filtered.length; if(n===0) return
-    let page = root.rowsVisible
-    let ni = selectedIndex + dir*page; if (ni<0) ni=0; if (ni>=n) ni=n-1; selectedIndex=ni
-    try { if (typeof listView!=="undefined"&&listView) snapPage(listView, ni)} catch(e){}
+    _markKeyboard()
+    const ni = Nav.page(filtered.length, selectedIndex, 1, root.rowsVisible, dir)
+    selectedIndex = ni
+    try { Nav.snap(listView, ni, 1, root.rowsVisible)} catch(e){}
   }
 
   Process {
@@ -209,8 +202,6 @@ Scope {
                   else if (event.key===Qt.Key_Tab){ if (event.modifiers & Qt.ShiftModifier) root.move(-1); else root.move(1); event.accepted=true }
                   else if (event.key===Qt.Key_Up){ root.moveNoWrap(-1); event.accepted=true}
                   else if (event.key===Qt.Key_Down){ root.moveNoWrap(1); event.accepted=true}
-                  else if (event.key===Qt.Key_Left){ root.moveNoWrap(-1); event.accepted=true}
-                  else if (event.key===Qt.Key_Right){ root.moveNoWrap(1); event.accepted=true}
                   else if (event.key===Qt.Key_PageUp){ root.pageMove(-1); event.accepted=true}
                   else if (event.key===Qt.Key_PageDown){ root.pageMove(1); event.accepted=true}
                   else if (event.key===Qt.Key_Return||event.key===Qt.Key_Enter){ root.activateAt(root.selectedIndex); event.accepted=true}
@@ -267,7 +258,7 @@ Scope {
             spacing: 6
             model: root.filtered
             currentIndex: root.selectedIndex
-            onCurrentIndexChanged:{ root.selectedIndex=currentIndex; if(currentIndex>=0) root.snapPage(listView, currentIndex)}
+            onCurrentIndexChanged:{ root.selectedIndex=currentIndex; if(currentIndex>=0) Nav.snap(listView, currentIndex, 1, root.rowsVisible)}
             delegate: Rectangle {
               id: del
               required property var modelData

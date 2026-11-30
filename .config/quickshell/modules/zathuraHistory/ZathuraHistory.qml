@@ -48,10 +48,9 @@ Scope {
     Quickshell.execDetached(["zathura", list[idx]])
     close()
   }
-  function move(delta) { _markKeyboard(); const n = filtered.length; if (n === 0) return; let ni = selectedIndex + delta; if (ni < 0) ni = n - 1; if (ni >= n) ni = 0; selectedIndex = ni }
-  function moveNoWrap(delta) { _markKeyboard(); const n = filtered.length; if (n === 0) return; const ni = selectedIndex + delta; if (ni < 0 || ni >= n) return; selectedIndex = ni }
-  function snapPage(list, idx) { if (!list || idx < 0) return; try { list.positionViewAtIndex(Math.floor(idx / root.rowsVisible) * root.rowsVisible, ListView.Beginning) } catch (e) {} }
-  function pageMove(dir) { _markKeyboard(); const n = filtered.length; if (n === 0) return; let ni = selectedIndex + dir * root.rowsVisible; if (ni < 0) ni = 0; if (ni >= n) ni = n - 1; selectedIndex = ni }
+  function move(delta) { _markKeyboard(); selectedIndex = Nav.wrap(filtered.length, selectedIndex, delta) }
+  function moveNoWrap(delta) { _markKeyboard(); selectedIndex = Nav.clamp(filtered.length, selectedIndex, delta) }
+  function pageMove(dir) { _markKeyboard(); selectedIndex = Nav.page(filtered.length, selectedIndex, 1, root.rowsVisible, dir) }
 
   onQueryChanged: selectedIndex = 0
   onVisibleChanged: { if (visible) { query = ""; selectedIndex = 0; _blockHover = true; refresh() } else { query = ""; selectedIndex = 0 } }
@@ -106,7 +105,7 @@ Scope {
               RowLayout { anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
                 Text { text: ""; color: Theme.fg; opacity: 0.55; font.family: Theme.nerdFont; font.pixelSize: 14 }
                 TextInput { id: searchField; Layout.fillWidth: true; color: Theme.fg; font.family: Theme.monoFont; font.pixelSize: 14; focus: true; activeFocusOnTab: false; onTextChanged: root.query = text; onAccepted: root.activateAt(root.selectedIndex)
-                  Keys.onPressed: event => { if (event.key === Qt.Key_Escape) { root.close(); event.accepted = true } else if (event.key === Qt.Key_Backtab) { root.move(-1); event.accepted = true } else if (event.key === Qt.Key_Tab) { if (event.modifiers & Qt.ShiftModifier) root.move(-1); else root.move(1); event.accepted = true } else if (event.key === Qt.Key_Up) { root.moveNoWrap(-1); event.accepted = true } else if (event.key === Qt.Key_Down) { root.moveNoWrap(1); event.accepted = true } else if (event.key === Qt.Key_Left) { root.moveNoWrap(-1); event.accepted = true } else if (event.key === Qt.Key_Right) { root.moveNoWrap(1); event.accepted = true } else if (event.key === Qt.Key_PageUp) { root.pageMove(-1); event.accepted = true } else if (event.key === Qt.Key_PageDown) { root.pageMove(1); event.accepted = true } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { root.activateAt(root.selectedIndex); event.accepted = true } }
+                  Keys.onPressed: event => { if (event.key === Qt.Key_Escape) { root.close(); event.accepted = true } else if (event.key === Qt.Key_Backtab) { root.move(-1); event.accepted = true } else if (event.key === Qt.Key_Tab) { if (event.modifiers & Qt.ShiftModifier) root.move(-1); else root.move(1); event.accepted = true } else if (event.key === Qt.Key_Up) { root.moveNoWrap(-1); event.accepted = true } else if (event.key === Qt.Key_Down) { root.moveNoWrap(1); event.accepted = true } else if (event.key === Qt.Key_PageUp) { root.pageMove(-1); event.accepted = true } else if (event.key === Qt.Key_PageDown) { root.pageMove(1); event.accepted = true } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { root.activateAt(root.selectedIndex); event.accepted = true } }
                   Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; visible: searchField.text === ""; text: "Search document…"; color: Theme.fg; opacity: 0.45; font.family: Theme.monoFont; font.pixelSize: 14 }
                 }
                 Text { visible: searchField.text !== ""; text: ""; color: Theme.fg; opacity: 0.55; font.family: Theme.nerdFont; font.pixelSize: 12; MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { searchField.text = ""; root.query = "" } } }
@@ -114,7 +113,7 @@ Scope {
             }
             ListView {
               id: listView; Layout.fillWidth: true; Layout.preferredHeight: root.listH; Layout.fillHeight: false; clip: true; LayoutMirroring.enabled: false; boundsBehavior: Flickable.StopAtBounds; spacing: 6; model: root.filtered; currentIndex: root.selectedIndex
-              onCurrentIndexChanged: { root.selectedIndex = currentIndex; if (currentIndex >= 0) root.snapPage(listView, currentIndex) }
+              onCurrentIndexChanged: { root.selectedIndex = currentIndex; if (currentIndex >= 0) Nav.snap(listView, currentIndex, 1, root.rowsVisible) }
               delegate: Rectangle {
                 id: del; required property var modelData; required property int index; width: listView.width; height: 48; radius: Theme.radiusSm; color: root.selectedIndex === index ? Theme.surfaceHover : Theme.surface; border.color: root.selectedIndex === index ? Qt.alpha(Theme.fg, 0.33) : Theme.border; border.width: 1
                 RowLayout { anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 10

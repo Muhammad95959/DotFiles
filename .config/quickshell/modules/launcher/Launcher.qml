@@ -190,9 +190,9 @@ Scope {
 
   onQueryChanged: { selectedIndex = 0 }
 
-  function move(delta) { const n = filtered.length; if (n === 0) return; let ni = selectedIndex + delta; if (ni < 0) ni = n - 1; if (ni >= n) ni = 0; selectedIndex = ni }
-  function moveNoWrap(delta) { const n = filtered.length; if (n === 0) return; const ni = selectedIndex + delta; if (ni < 0 || ni >= n) return; selectedIndex = ni }
-  function pageMove(dir) { const n = filtered.length; if (n === 0) return; let ni = selectedIndex + dir * visibleRows; if (ni < 0) ni = 0; if (ni >= n) ni = n - 1; selectedIndex = ni }
+  function move(delta) { selectedIndex = Nav.wrap(filtered.length, selectedIndex, delta) }
+  function moveNoWrap(delta) { selectedIndex = Nav.clamp(filtered.length, selectedIndex, delta) }
+  function pageMove(dir) { selectedIndex = Nav.page(filtered.length, selectedIndex, 1, visibleRows, dir) }
 
   function openUrl(url) {
     if (!url) return
@@ -493,7 +493,7 @@ Scope {
               spacing: launcherRoot.listSpacing
               model: launcherRoot.filtered
               currentIndex: launcherRoot.filtered.length > 0 ? Math.min(launcherRoot.selectedIndex, launcherRoot.filtered.length - 1) : -1
-              onCurrentIndexChanged: { if (currentIndex >= 0) launcherRoot.selectedIndex = currentIndex; if (currentIndex >= 0) positionViewAtIndex(Math.floor(currentIndex / launcherRoot.visibleRows) * launcherRoot.visibleRows, ListView.Beginning) }
+              onCurrentIndexChanged: { if (currentIndex >= 0) launcherRoot.selectedIndex = currentIndex; if (currentIndex >= 0) Nav.snap(listView, currentIndex, 1, launcherRoot.visibleRows) }
               delegate: Rectangle {
                 id: del
                 required property var modelData
