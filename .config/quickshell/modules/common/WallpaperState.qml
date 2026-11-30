@@ -24,6 +24,9 @@ Scope {
   property string mode: "static"
   property string staticPath: ""
   property string livePath: ""
+  // Last wallpaper that was actually persisted (the active link target).
+  // Transient previews only move staticPath, never this.
+  property string persistedPath: ""
   property bool skipNextAnimation: true
   // True once the persisted mode and paths have been read, so the correct layer
   // is picked before anything is painted.
@@ -58,13 +61,16 @@ Scope {
       return
     _userModeSet = true
     _userStaticSet = true
-    staticPath = path.startsWith("/") ? path : home + "/Backgrounds/" + path
-    mode = "static"
+    // Must happen before staticPath changes: the background reads the flag
+    // synchronously from onStaticPathChanged.
     if (animate === false)
       _skipNext()
     else
       skipNextAnimation = false
+    staticPath = path.startsWith("/") ? path : home + "/Backgrounds/" + path
+    mode = "static"
     if (persist !== false) {
+      persistedPath = state.staticPath
       Quickshell.execDetached(["ln", "-sfnr", state.staticPath, state.staticLink])
       _persistMode()
     }
@@ -75,12 +81,12 @@ Scope {
       return
     _userModeSet = true
     _userLiveSet = true
-    livePath = path
-    mode = "live"
     if (animate === false)
       _skipNext()
     else
       skipNextAnimation = false
+    livePath = path
+    mode = "live"
     if (persist !== false) {
       Quickshell.execDetached(["ln", "-sfnr", path, state.liveLink])
       _persistMode()
@@ -159,6 +165,7 @@ Scope {
         const p = data.trim()
         if (p.length > 0) {
           state.staticPath = p
+          state.persistedPath = p
           state._skipNext()
         }
       }

@@ -29,11 +29,12 @@ Scope {
           topImage.opacity = 1
       }
       function _instantTo(path) {
+        // No fade: keep the current frame on screen (bottom layer) and cut to the
+        // new one as soon as it has decoded. Loading it twice is slow.
         fadeBehavior.enabled = false
-        const url = WallpaperState.fileUrl(path)
-        bottomImage.source = url
-        topImage.source = url
-        topImage.opacity = 1
+        topImage.opacity = 0
+        topImage.source = ""
+        bottomImage.source = WallpaperState.fileUrl(path)
         fadeBehavior.enabled = true
       }
 
