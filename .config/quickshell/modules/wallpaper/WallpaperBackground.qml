@@ -5,6 +5,7 @@ import Quickshell
 import Quickshell.Wayland
 
 import "../common"
+import "../liveWall"
 
 Scope {
   Variants {
@@ -14,11 +15,22 @@ Scope {
       required property var modelData
       screen: modelData
       // Never show the static wallpaper while the persisted mode says live.
-      visible: WallpaperState.restored && WallpaperState.staticPath !== "" && !WallpaperState.isLiveActive
+      // During a live handoff it stays hidden until the new image has decoded,
+      // then the live layer fades out on top of it.
+      visible: WallpaperState.restored && WallpaperState.staticPath !== ""
+               && (!WallpaperState.isLiveActive || WallpaperState.staticHold)
+               && (!WallpaperState.liveHandoff || WallpaperState.handoffReady)
       color: Theme.bg
       exclusionMode: ExclusionMode.Ignore
       WlrLayershell.layer: WlrLayer.Background
       anchors { top: true; bottom: true; left: true; right: true }
+
+      function _handoffImageReady() {
+        // Image.source is a QUrl, so compare its string form.
+        return WallpaperState.liveHandoff
+               && bottomImage.status === Image.Ready
+               && String(bottomImage.source) === WallpaperState.fileUrl(WallpaperState.staticPath)
+      }
 
       function _crossFadeTo(path) {
         fadeBehavior.enabled = false
@@ -40,7 +52,8 @@ Scope {
 
       Component.onCompleted: {
         const p = WallpaperState.staticPath
-        if (p)
+        // A restored live wallpaper shows its still in this layer instead.
+        if (p && WallpaperState.restored && !WallpaperState.startupLive)
           _instantTo(p)
       }
 
@@ -57,6 +70,12 @@ Scope {
           mipmap: true
           sourceSize.width: win.screen ? win.screen.width : 1920
           sourceSize.height: win.screen ? win.screen.height : 1080
+
+          onStatusChanged: {
+            if (String(source) !== "")
+            if (win._handoffImageReady())
+              WallpaperState.completeLiveHandoff()
+          }
         }
 
         Image {
@@ -82,15 +101,36 @@ Scope {
               bottomImage.source = source
           }
         }
+
+        // Restored live wallpaper: its cached first frame stands in for the
+        // video until the live layer has it on screen, so a restart paints it
+        // as fast as a static wallpaper.
+        Image {
+          id: liveStill
+          z: 1
+          anchors.fill: parent
+          fillMode: Image.PreserveAspectCrop
+          asynchronous: true
+          cache: true
+          smooth: true
+          mipmap: true
+          sourceSize.width: win.screen ? win.screen.width : 1920
+          sourceSize.height: win.screen ? win.screen.height : 1080
+          source: WallpaperState.startupLive && WallpaperState.isLiveActive
+                  ? WallpaperState.fileUrl(LiveFrames.frameFor(WallpaperState.livePath))
+                  : ""
+        }
       }
 
       Connections {
         target: WallpaperState
         function onStaticPathChanged() {
           const p = WallpaperState.staticPath
-          if (!p)
+          // Wait for the restore to finish: if it lands on a live wallpaper this
+          // layer must stay empty, or its image flashes before the live still.
+          if (!p || !WallpaperState.restored || WallpaperState.startupLive)
             return
-          if (bottomImage.source === "" && topImage.source === "") {
+          if (String(bottomImage.source) === "" && String(topImage.source) === "") {
             _instantTo(p)
             return
           }
@@ -98,6 +138,35 @@ Scope {
             _instantTo(p)
           else
             _crossFadeTo(p)
+        }
+        function onRestoredChanged() {
+          if (!WallpaperState.restored || WallpaperState.startupLive
+              || WallpaperState.staticPath === "")
+            return
+          if (String(bottomImage.source) === "" && String(topImage.source) === "")
+            _instantTo(WallpaperState.staticPath)
+        }
+        // A restored live wallpaper owns the screen: the static wallpaper must
+        // not paint under its still (it would flash before the still appears).
+        function onStartupLiveChanged() {
+          if (!WallpaperState.startupLive)
+            return
+          bottomImage.source = ""
+          topImage.source = ""
+        }
+        // Back to static without a path change (e.g. toggleLive): the images
+        // were cleared for the live startup still.
+        function onIsLiveActiveChanged() {
+          if (!WallpaperState.isLiveActive && !WallpaperState.startupLive
+              && String(bottomImage.source) === "" && String(topImage.source) === ""
+              && WallpaperState.staticPath !== "")
+            _instantTo(WallpaperState.staticPath)
+        }
+        // Same path as the previous static wallpaper: no path change fires, but
+        // the image is already there — let the live layer fade out right away.
+        function onLiveHandoffChanged() {
+          if (WallpaperState.liveHandoff && _handoffImageReady())
+            WallpaperState.completeLiveHandoff()
         }
       }
     }

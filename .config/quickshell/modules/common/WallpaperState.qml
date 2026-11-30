@@ -27,6 +27,17 @@ Scope {
   // Last wallpaper that was actually persisted (the active link target).
   // Transient previews only move staticPath, never this.
   property string persistedPath: ""
+  // A static wallpaper set while live is showing: keep the live layer alive and
+  // fade it out over the new image, instead of cutting to the old static one.
+  property bool liveHandoff: false
+  // The new static image has decoded, so the live layer can start fading out.
+  property bool handoffReady: false
+  // Keep the static layer visible underneath while a live wallpaper fades in.
+  property bool staticHold: false
+  // The shell restored a live wallpaper: the static layer shows its cached
+  // still until the live layer has it on screen, so a restart paints as fast
+  // as a static wallpaper.
+  property bool startupLive: false
   property bool skipNextAnimation: true
   // True once the persisted mode and paths have been read, so the correct layer
   // is picked before anything is painted.
@@ -56,18 +67,62 @@ Scope {
                              "sh", state.stateDir, state.mode])
   }
 
+  function beginLiveHandoff() {
+    // Before liveHandoff: the change notifies the static layer synchronously, and
+    // it may report the image as ready right away (same path, already decoded).
+    handoffReady = false
+    liveHandoff = true
+    _handoffReadyTimer.restart()
+  }
+
+  // Called by the static layer once the replacement image has decoded (or after
+  // the fallback timeout): let the live layer fade out over it.
+  function completeLiveHandoff() {
+    if (!liveHandoff || handoffReady)
+      return
+    _handoffReadyTimer.stop()
+    handoffReady = true
+    _handoffEndTimer.restart()
+  }
+
+  function _endLiveHandoff() {
+    _handoffReadyTimer.stop()
+    _handoffEndTimer.stop()
+    liveHandoff = false
+    handoffReady = false
+  }
+
+  function beginLiveEnter() {
+    staticHold = true
+    _staticHoldTimer.restart()
+  }
+
+  function endLiveEnter() {
+    _staticHoldTimer.stop()
+    staticHold = false
+    startupLive = false
+  }
+
   function setStatic(path, animate, persist) {
     if (!path)
       return
+    // A live wallpaper may still be fading in over the static layer.
+    endLiveEnter()
+    // Static over a running live wallpaper: fade the live layer out over the new
+    // image, so the old static one never shows.
+    const fromLive = isLiveActive
     _userModeSet = true
     _userStaticSet = true
     // Must happen before staticPath changes: the background reads the flag
     // synchronously from onStaticPathChanged.
-    if (animate === false)
+    if (animate === false || fromLive || liveHandoff)
       _skipNext()
     else
       skipNextAnimation = false
     staticPath = path.startsWith("/") ? path : home + "/Backgrounds/" + path
+    // After the path change, so readiness is checked against the new image.
+    if (fromLive && animate !== false)
+      beginLiveHandoff()
     mode = "static"
     if (persist !== false) {
       persistedPath = state.staticPath
@@ -79,6 +134,10 @@ Scope {
   function setLive(path, animate, persist) {
     if (!path)
       return
+    // Fade in over the static layer while it is still visible.
+    const fromStatic = !isLiveActive && staticPath !== ""
+    _endLiveHandoff()
+    startupLive = false
     _userModeSet = true
     _userLiveSet = true
     if (animate === false)
@@ -86,6 +145,9 @@ Scope {
     else
       skipNextAnimation = false
     livePath = path
+    // Before the mode flips, so the static layer is never hidden for a frame.
+    if (fromStatic && animate !== false)
+      beginLiveEnter()
     mode = "live"
     if (persist !== false) {
       Quickshell.execDetached(["ln", "-sfnr", path, state.liveLink])
@@ -104,12 +166,23 @@ Scope {
     if (isLiveActive) {
       if (staticPath === "")
         return
+      endLiveEnter()
+      _userModeSet = true
+      // Same handoff as setting a static wallpaper: keep the live layer mounted
+      // and fade it out over the static image once that image is on screen.
+      beginLiveHandoff()
       mode = "static"
-    } else if (livePath !== "") {
-      mode = "live"
-    } else {
+      _persistMode()
       return
     }
+    if (livePath === "")
+      return
+    // Any explicit switch drops the startup still of the restored wallpaper.
+    startupLive = false
+    if (staticPath !== "")
+      beginLiveEnter()
+    _endLiveHandoff()
+    mode = "live"
     _userModeSet = true
     skipNextAnimation = false
     _persistMode()
@@ -129,6 +202,13 @@ Scope {
       _pendingReads--
     if (_pendingReads === 0) {
       _restoreTimeoutTimer.stop()
+      // Restored on a live wallpaper: its still stands in for the video from
+      // the first frame the shell paints. Before `restored`, so the static
+      // wallpaper never paints behind it.
+      if (mode === "live" && livePath !== "") {
+        startupLive = true
+        beginLiveEnter()
+      }
       restored = true
     }
   }
@@ -201,5 +281,26 @@ Scope {
     id: _resetSkipTimer
     interval: 750
     onTriggered: state.skipNextAnimation = false
+  }
+
+  // Don't hold the live layer forever if the image never reports ready.
+  Timer {
+    id: _handoffReadyTimer
+    interval: 900
+    onTriggered: state.completeLiveHandoff()
+  }
+
+  // Matches the live layer fade-out before it is torn down.
+  Timer {
+    id: _handoffEndTimer
+    interval: 550
+    onTriggered: state._endLiveHandoff()
+  }
+
+  // Never keep the static layer held if the live layer cannot show a frame.
+  Timer {
+    id: _staticHoldTimer
+    interval: 3000
+    onTriggered: state.endLiveEnter()
   }
 }

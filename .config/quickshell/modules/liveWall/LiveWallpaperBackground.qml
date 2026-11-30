@@ -8,6 +8,7 @@ import Quickshell.Io
 import Quickshell.Wayland
 
 import "../common"
+import "."
 
 Scope {
   id: root
@@ -15,6 +16,10 @@ Scope {
   property bool started: false
   // Auto-pause state is shared by every screen, so it is polled once here.
   property bool holdPlay: false
+  // Static wallpaper taking over: keep this layer mounted and fade it out over
+  // the new image once that image has decoded.
+  readonly property bool liveHandoff: WallpaperState.liveHandoff
+  readonly property bool handoffFade: WallpaperState.liveHandoff && WallpaperState.handoffReady
   readonly property int focusedWorkspaceId: Hyprland.focusedWorkspace ? Hyprland.focusedWorkspace.id : -1
 
   Timer {
@@ -62,162 +67,301 @@ Scope {
   }
 
   LazyLoader {
-    active: root.started && WallpaperState.isLiveActive
+    active: root.started && (WallpaperState.isLiveActive || root.liveHandoff)
     Variants {
       model: Quickshell.screens
       PanelWindow {
+        id: win
         required property var modelData
         screen: modelData
         visible: true
-        // Transparent so the layer appears without a colour jump; the first decoded
-        // frame fades in on top of it.
+        // Transparent so the layer appears without a colour jump; the still or
+        // the first decoded video frame fades in on top of it.
         color: "transparent"
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.layer: WlrLayer.Bottom
         anchors { top: true; bottom: true; left: true; right: true }
 
         Item {
-          id: crossFadeContainer
+          id: stage
           anchors.fill: parent
+          // Fade the whole layer out when a static wallpaper takes over.
+          opacity: root.handoffFade ? 0 : 1
+          Behavior on opacity { NumberAnimation { duration: 500; easing.type: Easing.InOutCubic } }
 
           // Mirrors the scope-wide auto-pause state.
           readonly property bool holdPlay: root.holdPlay
-          // True between the start of a crossfade and the new video becoming visible.
-          property bool transitioning: false
+
+          // Path we are switching to, path whose still is on screen, and path
+          // of the video that is on screen.
+          property string targetPath: ""
+          property string stillPath: ""
+          property bool stillVisible: false
+          property bool stillAnimated: true
+          property string playerPath: ""
+          // A player is loading the next video behind the still.
+          property bool waitingFrame: false
+          // Players alternate: the incoming one always starts from an empty
+          // sink, so the first frame it reports really is the new video's.
+          // A source change on a playing player reports leftover frames first,
+          // which would hide the still for a black screen.
+          property bool shownA: true
+          property bool pendingA: false
+          readonly property MediaPlayer shownPlayer: shownA ? playerA : playerB
 
           function _syncPlayback() {
-            // Never pause before a frame exists: a paused decoder shows nothing.
-            if (holdPlay && !transitioning && topVideo.hasVideo) {
-              topVideo.pause()
-              bottomVideo.pause()
+            const p = shownPlayer
+            if (String(p.source) === "")
+              return
+            // Never pause before the still is replaced: a paused decoder may not
+            // produce the first frame.
+            if (holdPlay && !stillVisible) {
+              p.pause()
               return
             }
-            if (topVideo.source !== "" && topVideo.playbackState !== MediaPlayer.PlayingState)
-              topVideo.play()
-            if (transitioning && bottomVideo.source !== "")
-              bottomVideo.play()
+            if (!holdPlay && p.playbackState !== MediaPlayer.PlayingState)
+              p.play()
           }
 
-          function _crossFadeTo(path) {
-            const url = WallpaperState.fileUrl(path)
-            if (url === "" || url === topVideo.source)
+          // Startup / first appearance.
+          function _start(path) {
+            if (!path)
               return
-            transitioning = true
-            if (bottomVideo.source !== topVideo.source)
-              bottomVideo.source = topVideo.source
-            bottomVideo.play()
-            fadeBehavior.enabled = false
-            topVideo.opacity = 0
-            fadeBehavior.enabled = true
-            topVideo.source = url
-            topVideo.play()
+            stillAnimated = !WallpaperState.skipNextAnimation
+            _tryPath(path)
           }
 
-          function _instantTo(path) {
-            const url = WallpaperState.fileUrl(path)
-            fadeBehavior.enabled = false
-            bottomVideo.source = url
-            topVideo.source = url
-            topVideo.opacity = 1
-            fadeBehavior.enabled = true
-            transitioning = false
-            _syncPlayback()
-            _settleTimer.restart()
-          }
-
-          // Startup / first appearance: the layer stays empty and fades in once a
-          // frame has been decoded, instead of popping in.
-          function _reveal(path) {
-            const url = WallpaperState.fileUrl(path)
-            if (url === "")
+          function _applyPath(path, animate) {
+            if (!path)
               return
-            fadeBehavior.enabled = false
-            topVideo.source = url
-            topVideo.opacity = 0
-            fadeBehavior.enabled = true
-            transitioning = false
-            topVideo.play()
+            stillAnimated = animate !== false && !WallpaperState.skipNextAnimation
+            _tryPath(path)
+          }
+
+          function _tryPath(path) {
+            targetPath = path
+            if (path === playerPath && !waitingFrame && !stillVisible) {
+              WallpaperState.endLiveEnter()
+              return
+            }
+            if (stillPath === path && stillVisible)
+              return
+            const frame = LiveFrames.frameFor(path)
+            if (frame !== "") {
+              _showStill(path, frame)
+              return
+            }
+            if (LiveFrames.failedFor(path)) {
+              _directTo(path)
+              return
+            }
+            // Extraction is running: keep the static wallpaper on screen, since
+            // at startup the live layer has nothing else behind it.
+            WallpaperState.beginLiveEnter()
+            LiveFrames.ensure(path, true)
+          }
+
+          function _showStill(path, framePath) {
+            const url = WallpaperState.fileUrl(framePath)
+            stillPath = path
+            stillVisible = true
+            // A newer switch supersedes any video still loading behind the still.
+            _cancelLoad()
+            posterFade.enabled = false
+            if (String(poster.source) !== url)
+              poster.opacity = 0
+            posterFade.enabled = true
+            poster.source = url
+            if (poster.status === Image.Ready)
+              _fadeInStill()
+          }
+
+          function _cancelLoad() {
+            if (waitingFrame) {
+              const p = pendingA ? playerA : playerB
+              p.stop()
+              p.source = ""
+            }
+            waitingFrame = false
+          }
+
+          function _fadeInStill() {
+            if (poster.opacity === 1) {
+              _loadPending()
+              return
+            }
+            posterFade.enabled = stillAnimated
+            poster.opacity = 1
+            posterFade.enabled = true
+          }
+
+          // The still fully covers the screen: the static layer can go away and
+          // the video may load behind the still.
+          function _loadPending() {
+            if (waitingFrame || !stillVisible || stillPath !== targetPath)
+              return
+            // At startup the still is already on screen (painted by the static
+            // layer) and the live surface is brand new: keep it until the video
+            // actually shows, or hiding it would flash black.
+            if (!WallpaperState.startupLive)
+              WallpaperState.endLiveEnter()
+            waitingFrame = true
+            pendingA = !shownA
+            playerPath = stillPath
+            const p = pendingA ? playerA : playerB
+            p.source = WallpaperState.fileUrl(stillPath)
+            p.play()
+          }
+
+          // No still available: load the video and cut to it once it has a frame.
+          function _directTo(path) {
+            if (path === playerPath && !waitingFrame) {
+              WallpaperState.endLiveEnter()
+              return
+            }
+            stillVisible = false
+            stillPath = ""
+            targetPath = path
+            posterFade.enabled = false
+            poster.opacity = 0
+            posterFade.enabled = true
+            waitingFrame = true
+            pendingA = !shownA
+            playerPath = path
+            const p = pendingA ? playerA : playerB
+            p.source = WallpaperState.fileUrl(path)
+            p.play()
+          }
+
+          function _onFrame(isA) {
+            if (!waitingFrame || isA !== pendingA)
+              return
+            const outgoing = shownA ? playerA : playerB
+            waitingFrame = false
+            shownA = pendingA
+            // Still -> video must be a hard cut: both show the same frame.
+            posterFade.enabled = false
+            poster.opacity = 0
+            posterFade.enabled = true
+            stillVisible = false
+            stillPath = ""
+            // Free the previous decoder (and leave its sink empty for reuse).
+            if (outgoing !== shownPlayer) {
+              outgoing.stop()
+              outgoing.source = ""
+            }
+            // Startup: let the video frame be painted before the static still
+            // that was standing in for it goes away.
+            if (WallpaperState.startupLive)
+              startupHoldTimer.restart()
+            else
+              WallpaperState.endLiveEnter()
             _syncPlayback()
-            _settleTimer.restart()
+          }
+
+          Timer {
+            id: startupHoldTimer
+            interval: 120
+            onTriggered: WallpaperState.endLiveEnter()
           }
 
           Component.onCompleted: {
-            const p = WallpaperState.livePath
-            if (p)
-              _reveal(p)
+            if (WallpaperState.livePath)
+              _start(WallpaperState.livePath)
           }
 
-          Video {
-            id: bottomVideo
+          Image {
+            id: poster
+            // Above both video outputs: the still fades in over whatever is
+            // showing, and the video loads behind it.
+            z: 2
             anchors.fill: parent
-            loops: MediaPlayer.Infinite
-            muted: true
-            autoPlay: true
-          }
-
-          Video {
-            id: topVideo
-            anchors.fill: parent
-            loops: MediaPlayer.Infinite
-            muted: true
-            autoPlay: true
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            cache: true
+            smooth: true
+            mipmap: true
+            sourceSize.width: win.screen ? win.screen.width : 1920
+            sourceSize.height: win.screen ? win.screen.height : 1080
             opacity: 0
 
-            Behavior on opacity { id: fadeBehavior; NumberAnimation { duration: 500; easing.type: Easing.InOutCubic } }
+            Behavior on opacity { id: posterFade; NumberAnimation { duration: 500; easing.type: Easing.InOutCubic } }
 
-            onHasVideoChanged: {
-              if (!hasVideo)
-                return
-              // A frame exists now, so an auto-pause can finally freeze it.
-              crossFadeContainer._syncPlayback()
-              // First frame of a fresh source: fade it in when nothing is showing.
-              if (opacity === 0 && !crossFadeContainer.transitioning)
-                opacity = 1
-            }
-            onPlaybackStateChanged: {
-              if (playbackState === MediaPlayer.PlayingState && !WallpaperState.skipNextAnimation && opacity === 0)
-                opacity = 1
+            onStatusChanged: {
+              if (status === Image.Ready && stage.stillVisible)
+                stage._fadeInStill()
+              else if (status === Image.Error && stage.stillVisible)
+                stage._directTo(stage.targetPath)
             }
             onOpacityChanged: {
-              if (opacity !== 1 || playbackState !== MediaPlayer.PlayingState)
-                return
-              // Fade finished: refresh the backdrop player, then settle into the right
-              // play state (a window on the focused workspace should pause both).
-              crossFadeContainer.transitioning = false
-              bottomVideo.source = source
-              crossFadeContainer._syncPlayback()
-              _settleTimer.restart()
+              if (opacity === 1 && stage.stillVisible)
+                stage._loadPending()
             }
           }
 
-          // Keeps the backdrop decoder warm (one frame ready) without decoding it forever.
-          Timer {
-            id: _settleTimer
-            interval: 700
-            onTriggered: {
-              if (!crossFadeContainer.transitioning)
-                bottomVideo.pause()
-            }
+          VideoOutput {
+            id: videoA
+            // The visible player is on top, so the incoming frame replaces the
+            // outgoing one at the cut.
+            z: stage.shownA ? 1 : 0
+            anchors.fill: parent
+            fillMode: VideoOutput.PreserveAspectCrop
           }
 
-          onHoldPlayChanged: _syncPlayback()
+          VideoOutput {
+            id: videoB
+            z: stage.shownA ? 0 : 1
+            anchors.fill: parent
+            fillMode: VideoOutput.PreserveAspectCrop
+          }
+
+          MediaPlayer {
+            id: playerA
+            videoOutput: videoA
+            loops: MediaPlayer.Infinite
+            autoPlay: false
+            audioOutput: AudioOutput { muted: true }
+          }
+
+          MediaPlayer {
+            id: playerB
+            videoOutput: videoB
+            loops: MediaPlayer.Infinite
+            autoPlay: false
+            audioOutput: AudioOutput { muted: true }
+          }
+
+          Connections {
+            target: videoA.videoSink
+            function onVideoFrameChanged() { stage._onFrame(true) }
+          }
+
+          Connections {
+            target: videoB.videoSink
+            function onVideoFrameChanged() { stage._onFrame(false) }
+          }
 
           Connections {
             target: WallpaperState
             function onLivePathChanged() {
-              const p = WallpaperState.livePath
-              if (!p)
-                return
-              if (bottomVideo.source === "" && topVideo.source === "") {
-                crossFadeContainer._instantTo(p)
-                return
-              }
-              if (WallpaperState.skipNextAnimation)
-                crossFadeContainer._instantTo(p)
-              else
-                crossFadeContainer._crossFadeTo(p)
+              if (WallpaperState.isLiveActive)
+                stage._applyPath(WallpaperState.livePath)
+            }
+            function onIsLiveActiveChanged() {
+              if (WallpaperState.isLiveActive)
+                stage._start(WallpaperState.livePath)
             }
           }
+
+          Connections {
+            target: LiveFrames
+            function onRevisionChanged() {
+              if (stage.targetPath !== "" && !stage.stillVisible && !stage.waitingFrame)
+                stage._tryPath(stage.targetPath)
+            }
+          }
+
+          onHoldPlayChanged: _syncPlayback()
         }
       }
     }
@@ -225,6 +369,10 @@ Scope {
 
   // Starting the media backend blocks the GUI thread for ~1s, so wait until the
   // rest of the shell has painted before mounting the video player.
+  // Pre-extract stills even when the live layer is not mounted yet, so the
+  // first live wallpaper switch already has a first frame to show.
+  Component.onCompleted: LiveFrames.warm()
+
   Timer {
     interval: 300
     running: true

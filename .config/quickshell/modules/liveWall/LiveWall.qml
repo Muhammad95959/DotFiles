@@ -65,6 +65,8 @@ Scope {
     stdout: SplitParser { onRead: d => root._accum += d + "\n" }
     onExited: {
       root.allFiles = root._accum.split("\n").map(s => s.trim()).filter(s => s.length > 0)
+      for (let i = 0; i < root.allFiles.length; i++)
+        LiveFrames.ensure(LiveFrames.liveDir + "/" + root.allFiles[i])
       if (root.selectedIndex >= root.filtered.length || root.selectedIndex < 0)
         root.selectedIndex = 0
     }
