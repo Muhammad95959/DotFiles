@@ -870,12 +870,6 @@ Scope {
               Layout.alignment: Qt.AlignHCenter
               spacing: 10
               Text {
-                visible: root.liveMode && WallpaperState.isLiveActive
-                text: "auto-pause when any tiled window or fullscreen is open"
-                color: Theme.fg; opacity: 0.35
-                font.family: Theme.monoFont; font.pixelSize: 10
-              }
-              Text {
                 text: "↵ " + (root.liveMode ? "Set active" : "Set wallpaper")
                 color: Theme.fg; opacity: 0.85
                 font.family: Theme.monoFont; font.pixelSize: 10; font.bold: true
