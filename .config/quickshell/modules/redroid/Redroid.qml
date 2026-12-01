@@ -49,10 +49,11 @@ Scope {
   readonly property var versions: versionConfigs.map(c => c.version)
 
   // AVDs are listed statically so the menu is filled instantly; only their
-  // running state and adb serial are refreshed in the background.
+  // running state, active display size and resize presets are refreshed in
+  // the background.
   readonly property var avdConfigs: [
-    { id: "Android_16.0", name: "Android 16.0", api: "android-36.1", width: 1344, height: 2992, density: 480 },
-    { id: "Android_07.0", name: "Android 07.0", api: "android-24", width: 720, height: 1280, density: 320 }
+    { id: "Android_16.0", name: "Android 16.0", api: "android-36.1", width: 1080, height: 2400, density: 420, resizable: true },
+    { id: "Android_07.0", name: "Android 07.0", api: "android-24", width: 720, height: 1280, density: 320, resizable: false }
   ]
 
   readonly property string iconWaydroid: "󰀲"
@@ -80,8 +81,10 @@ Scope {
     const s = emuStates[c.id] || ({})
     return {
       id: c.id, name: c.name, api: c.api,
-      width: c.width, height: c.height, density: c.density,
-      state: s.state || "stopped", serial: s.serial || ""
+      width: s.width || c.width, height: s.height || c.height, density: s.density || c.density,
+      state: s.state || "stopped", serial: s.serial || "",
+      resizable: c.resizable || false,
+      presets: s.presets || []
     }
   })
   property string stage: "versions"
@@ -115,6 +118,7 @@ Scope {
       if (emulators[i].id === pendingAvd) return emulators[i]
     return null
   }
+  readonly property var pendingPresets: pendingEmulator ? (pendingEmulator.presets || []) : []
 
   readonly property var deviceActions: {
     if (pendingWaydroid) return waydroidActions
@@ -167,6 +171,7 @@ Scope {
       { key: "start", label: "Start & open", icon: "󰐥", when: "stopped" },
       { key: "cold", label: "Cold boot", icon: "󰜉", when: "stopped" },
       { key: "open", label: "Focus window", icon: "󰖯", when: "running" },
+      { key: "resize", label: "Resize display…", subtitle: "live adaptive AVD presets", icon: "󰍹", when: "running", needsPresets: true },
       { key: "screenshot", label: "Screenshot", icon: "󰄀", when: "running" },
       { key: "restart", label: "Restart", icon: "󰑓", when: "running" },
       { key: "stop", label: "Stop", icon: "󰓛", when: "running" },
@@ -176,7 +181,9 @@ Scope {
       { key: "copy", label: "Copy ADB serial", icon: "󰅇", when: "running" },
       { key: "doctor", label: "Diagnostics report", icon: "󰒓", when: "any" }
     ]
-    return all.filter(a => a.when === "any" || a.when === (running ? "running" : "stopped"))
+    return all.filter(a =>
+      (!a.needsPresets || (pendingEmulator && pendingEmulator.resizable)) &&
+      (a.when === "any" || a.when === (running ? "running" : "stopped")))
   }
 
   readonly property var confirmOptions: [
@@ -237,9 +244,19 @@ Scope {
         const title = e.name || e.id
         const subtitle = "AVD • " + (e.api || "android") +
           (e.width ? " • " + e.width + "×" + e.height : "") +
+          (e.resizable ? " • resizable" : "") +
           (e.serial ? " • " + e.serial : "")
         if (!matches(title + " " + subtitle + " " + e.state + " emulator avd", toks)) continue
         out.push({ kind: "emulator", avd: e.id, state: e.state, title: title, subtitle: subtitle, icon: iconAvd })
+      }
+    } else if (stage === "presets") {
+      const cur = pendingEmulator
+      for (let i = 0; i < pendingPresets.length; i++) {
+        const p = pendingPresets[i]
+        const isCurrent = !!cur && cur.width === p.width && cur.height === p.height && cur.density === p.density
+        const subtitle = p.width + "×" + p.height + " • " + p.density + " dpi • " + (isCurrent ? "current" : "applies live")
+        if (!matches(p.label + " " + subtitle + " preset display", toks)) continue
+        out.push({ kind: "preset", index: p.index, title: p.label, subtitle: subtitle, icon: "󰍹" })
       }
     } else if (stage === "sizes") {
       const running = (versionStates[String(pendingVersion)] || "stopped") === "running"
@@ -291,10 +308,12 @@ Scope {
   readonly property int currentCount: currentModel.length
   readonly property int rowH: 42
   readonly property int rowGap: 6
+  // 10 rows per page; width follows the 3:4 palette aspect.
   readonly property int rowsVisible: 10
+  property real aspect: 4 / 5
   readonly property int listMaxHeight: rowsVisible * rowH + (rowsVisible - 1) * rowGap
-  readonly property int listContentHeight: currentCount === 0 ? rowH : currentCount * rowH + (currentCount - 1) * rowGap
-  readonly property int listHeight: Math.min(listContentHeight, listMaxHeight)
+  // Every stage uses the same viewport so the panel never changes size.
+  readonly property int listHeight: listMaxHeight
 
   readonly property int runningCount: {
     let n = 0
@@ -312,6 +331,7 @@ Scope {
 
   readonly property string stageIcon: {
     if (stage === "sizes") return "󰍹"
+    if (stage === "presets") return "󰍹"
     if (stage === "confirm") return "󰃢"
     return "󰀲"
   }
@@ -319,6 +339,7 @@ Scope {
   readonly property string headerTitle: {
     if (stage === "versions") return "Redroid"
     if (stage === "sizes") return (sizeMode === "resize" ? "Resize " : "Start ") + pendingName + " • screen size"
+    if (stage === "presets") return "Resize " + pendingName + " • display preset"
     if (stage === "actions") return pendingName
     if (stage === "confirm") return "Clear " + nameFor(pendingVersion) + " data?"
     return "Redroid"
@@ -327,13 +348,14 @@ Scope {
   readonly property string headerSubtitle: {
     if (stage === "versions") return currentModel.length + " targets • " + runningCount + " running"
     if (stage === "sizes") return sizeMode === "resize" ? "applies live • pick a size" : "pick a size to boot with"
+    if (stage === "presets") return "resizable AVD • applies instantly"
     if (stage === "actions") {
       if (pendingWaydroid)
         return (versionStates["waydroid"] || "stopped") === "running" ? "running • container session" : "stopped • container session"
       if (pendingEmu)
         return (pendingEmulator && pendingEmulator.state === "running"
-          ? "running • " + (pendingEmulator.serial || "AVD")
-          : "stopped • " + (pendingEmulator ? (pendingEmulator.api || "AVD") : "AVD"))
+          ? "running • " + (pendingEmulator.serial || "AVD") + (pendingEmulator.resizable ? " • resizable" : "")
+          : "stopped • " + (pendingEmulator ? (pendingEmulator.api || "AVD") : "AVD") + (pendingEmulator && pendingEmulator.resizable ? " • resizable" : ""))
       return "localhost:" + (5500 + pendingVersion) + " • " + (versionStates[String(pendingVersion)] || "stopped")
     }
     if (stage === "confirm") return "this deletes the container and its data volume"
@@ -343,6 +365,7 @@ Scope {
   readonly property string searchPlaceholder: {
     if (stage === "versions") return "Search Android version…"
     if (stage === "sizes") return "Search size — or type 1440x3200@560"
+    if (stage === "presets") return "Search display preset…"
     if (stage === "actions") return "Search action…"
     return "Search…"
   }
@@ -387,7 +410,18 @@ Scope {
           if (lines[i].trim() === "") continue
           const p = lines[i].split("\t")
           if (p.length < 4) continue
-          states[p[0]] = { state: p[3], serial: p[4] || "" }
+          const presets = (p[8] || "").split(";").filter(function(s) { return s !== "" }).map(function(s) {
+            const f = s.split(":")
+            return {
+              index: parseInt(f[0]), label: f[1] || ("Preset " + f[0]),
+              width: parseInt(f[2]), height: parseInt(f[3]), density: parseInt(f[4])
+            }
+          })
+          states[p[0]] = {
+            state: p[3], serial: p[4] || "",
+            width: parseInt(p[5]) || 0, height: parseInt(p[6]) || 0, density: parseInt(p[7]) || 0,
+            presets: presets
+          }
         }
         root.emuStates = states
         if (root.selectedIndex >= root.currentModel.length) root.selectedIndex = 0
@@ -425,8 +459,10 @@ Scope {
     Quickshell.execDetached(["bash", root.scriptPath, "waydroid", action])
   }
 
-  function runEmu(action) {
-    Quickshell.execDetached(["bash", root.scriptPath, "emu", action, root.pendingAvd])
+  function runEmu(action, arg) {
+    const args = ["bash", root.scriptPath, "emu", action, root.pendingAvd]
+    if (arg !== undefined && arg !== null && String(arg) !== "") args.push(String(arg))
+    Quickshell.execDetached(args)
   }
 
   function runV(cmd, v) {
@@ -498,6 +534,12 @@ Scope {
       return
     }
     if (pendingEmu) {
+      if (a.key === "resize") {
+        stage = "presets"
+        selectedIndex = 0
+        query = ""
+        return
+      }
       runEmu(a.key)
       close()
       return
@@ -531,6 +573,15 @@ Scope {
     close()
   }
 
+  function choosePreset(idx) {
+    const list = currentModel
+    if (idx < 0 || idx >= list.length) return
+    const p = list[idx]
+    if (p.kind !== "preset") return
+    runEmu("resize", p.index)
+    close()
+  }
+
   function chooseConfirm(idx) {
     const list = currentModel
     if (idx < 0 || idx >= list.length) return
@@ -545,6 +596,7 @@ Scope {
   function onAccepted() {
     if (stage === "versions") chooseVersion(selectedIndex)
     else if (stage === "sizes") chooseSize(selectedIndex)
+    else if (stage === "presets") choosePreset(selectedIndex)
     else if (stage === "actions") chooseAction(selectedIndex)
     else if (stage === "confirm") chooseConfirm(selectedIndex)
   }
@@ -553,6 +605,8 @@ Scope {
     if (stage === "confirm") {
       stage = "actions"
     } else if (stage === "sizes") {
+      stage = "actions"
+    } else if (stage === "presets") {
       stage = "actions"
     } else if (stage === "actions") {
       stage = "versions"
@@ -639,8 +693,9 @@ Scope {
 
         Rectangle {
           id: container
-          width: 470
-          height: Math.min(720, mainCol.implicitHeight + 32)
+          height: mainCol.implicitHeight + 32
+          // Aspect-driven, but short stages (few rows) still fit the header.
+          width: Math.max(380, Math.round(height * root.aspect))
           anchors.centerIn: parent
           radius: Theme.radiusLg
           color: Theme.bg
@@ -681,6 +736,7 @@ Scope {
               }
 
               ColumnLayout {
+                Layout.fillWidth: true
                 spacing: 2
                 Text {
                   text: root.headerTitle
@@ -688,6 +744,8 @@ Scope {
                   font.family: Theme.monoFont
                   font.pixelSize: 14
                   font.bold: true
+                  Layout.fillWidth: true
+                  elide: Text.ElideRight
                 }
                 Text {
                   text: root.headerSubtitle
@@ -695,10 +753,10 @@ Scope {
                   opacity: 0.55
                   font.family: Theme.monoFont
                   font.pixelSize: 11
+                  Layout.fillWidth: true
+                  elide: Text.ElideRight
                 }
               }
-
-              Item { Layout.fillWidth: true }
 
               Rectangle {
                 visible: root.stage !== "versions"
@@ -929,9 +987,13 @@ Scope {
               Text {
                 anchors.centerIn: parent
                 visible: root.currentCount === 0
-                text: root.stage === "versions"
-                  ? (root.versions.length === 0 ? "No versions" : "No matching versions")
-                  : (root.stage === "sizes" ? "No matching sizes" : "No matching actions")
+                text: {
+                  if (root.stage === "versions")
+                    return root.versions.length === 0 ? "No versions" : "No matching versions"
+                  if (root.stage === "sizes") return "No matching sizes"
+                  if (root.stage === "presets") return "No matching presets"
+                  return "No matching actions"
+                }
                 color: Theme.fg
                 opacity: 0.55
                 font.family: Theme.monoFont
@@ -947,6 +1009,7 @@ Scope {
                 text: {
                   if (root.stage === "versions") return "↵ select"
                   if (root.stage === "sizes") return root.sizeMode === "resize" ? "↵ resize" : "↵ start & open"
+                  if (root.stage === "presets") return "↵ resize"
                   if (root.stage === "actions") return "↵ run"
                   return "↵ confirm"
                 }
@@ -993,6 +1056,10 @@ Scope {
     function stop(version: string): string { root.runV("stop", parseInt(version)); return "ok" }
     function fixWaydroid(): string { root.runWaydroid("start"); return "ok" }
     function waydroid(action: string): string { root.runWaydroid(action || "start"); return "ok" }
+    function emuResize(avd: string, index: string): string {
+      Quickshell.execDetached(["bash", root.scriptPath, "emu", "resize", avd, index])
+      return "ok"
+    }
     function doctor(): string { Quickshell.execDetached(["bash", root.scriptPath, "doctor"]); return "ok" }
     function dismiss(version: string): string {
       Quickshell.execDetached(["qs", "ipc", "call", "notifications", "dismissApp", "Redroid " + version])

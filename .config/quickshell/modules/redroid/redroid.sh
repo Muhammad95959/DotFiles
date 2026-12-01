@@ -336,10 +336,39 @@ emu_serial() {
     }'
 }
 
-# id<TAB>name<TAB>api<TAB>state<TAB>serial<TAB>width<TAB>height<TAB>density
+# Normalizes hw.resizable.configs into "index:Label:W:H:DPI;…" for the UI.
+emu_presets_field() {
+  local cfg="$1" raw
+  raw="$(sed -n 's/^hw\.resizable\.configs=//p' "$cfg" 2>/dev/null | head -n1)"
+  [ -n "$raw" ] || return 0
+  printf '%s' "$raw" | tr ',' '\n' | awk -F'-' '
+    NF >= 5 {
+      name = $1; gsub(/^[ \t]+|[ \t]+$/, "", name)
+      if (name == "desktop") next
+      d = $5; gsub(/[ \t]+$/, "", d)
+      label = toupper(substr(name, 1, 1)) substr(name, 2)
+      if (name == "foldable" || name == "unfolded") label = "Foldable"
+      printf "%s%s:%s:%s:%s:%s", (n++ ? ";" : ""), $2, label, $3, $4, d
+    }'
+}
+
+# Resizable AVD presets, one per line: index<TAB>label<TAB>WxH<TAB>DPI
+emu_presets() {
+  local avd="$1" field
+  field="$(emu_presets_field "$AVD_HOME/$avd.avd/config.ini")"
+  if [ -z "$field" ]; then
+    echo "no resize presets for $avd (not a resizable AVD)" >&2
+    return 1
+  fi
+  printf '%s\n' "$field" | tr ';' '\n' | while IFS=: read -r idx label w h d; do
+    printf '%s\t%s\t%sx%s\t%s\n' "$idx" "$label" "$w" "$h" "$d"
+  done
+}
+
+# id<TAB>name<TAB>api<TAB>state<TAB>serial<TAB>width<TAB>height<TAB>density<TAB>presets
 cmd_emulators() {
   have_android_cli || return 0
-  local id name api state serial w h d cfg
+  local id name api state serial w h d cfg p
   android emulator list --long 2>/dev/null | awk '
     NR > 1 && NF {
       name = ""; api = ""; state = "stopped"; serial = ""
@@ -356,7 +385,16 @@ cmd_emulators() {
       w="$(sed -n 's/^hw\.lcd\.width=//p' "$cfg" 2>/dev/null | head -n1)"
       h="$(sed -n 's/^hw\.lcd\.height=//p' "$cfg" 2>/dev/null | head -n1)"
       d="$(sed -n 's/^hw\.lcd\.density=//p' "$cfg" 2>/dev/null | head -n1)"
-      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$name" "$api" "$state" "$serial" "$w" "$h" "$d"
+      # Resizable AVDs change physical size at runtime, so prefer the live value.
+      if [ "$state" = "running" ] && [ -n "$serial" ]; then
+        local wm
+        wm="$(timeout 3 adb -s "$serial" shell wm size 2>/dev/null | tr -d '\r')"
+        [[ "$wm" =~ Physical\ size:\ ([0-9]+)x([0-9]+) ]] && { w="${BASH_REMATCH[1]}"; h="${BASH_REMATCH[2]}"; }
+        wm="$(timeout 3 adb -s "$serial" shell wm density 2>/dev/null | tr -d '\r')"
+        [[ "$wm" =~ Physical\ density:\ ([0-9]+) ]] && d="${BASH_REMATCH[1]}"
+      fi
+      p="$(emu_presets_field "$cfg")"
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$name" "$api" "$state" "$serial" "$w" "$h" "$d" "$p"
     done
 }
 
@@ -440,6 +478,31 @@ emu_open() {
   else
     emu_start "$avd"
   fi
+}
+
+emu_resize() {
+  local avd="$1" idx="${2:-}" serial out
+  APP_NAME="Emulator $avd"
+  if ! [[ "$idx" =~ ^[0-9]+$ ]]; then
+    notify -u critical "$APP_NAME" "Resize needs a preset index"
+    return 1
+  fi
+  serial="$(emu_serial "$avd")"
+  if [ -z "$serial" ]; then
+    notify -t 3000 "$APP_NAME" "Not running"
+    return 1
+  fi
+  out="$(adb -s "$serial" emu resize-display "$idx" 2>&1)" || {
+    log "emu $avd: resize-display $idx failed: $out"
+    notify -u critical "$APP_NAME" "Resize failed — emulator not reachable"
+    return 1
+  }
+  if [[ "$out" == KO* ]]; then
+    log "emu $avd: resize-display $idx failed: $out"
+    notify -u critical "$APP_NAME" "Resize failed — preset $idx not available"
+    return 1
+  fi
+  notify -t 2000 "$APP_NAME" "Display resized"
 }
 
 emu_stop() {
@@ -542,13 +605,15 @@ emu_kill() {
 cmd_emu() {
   local action="${1:-start}" avd="${2:-}"
   [ -n "$avd" ] || {
-    echo "usage: redroid.sh emu <start|cold|open|stop|restart|kill|logs|shell|screenshot|copy|doctor> <avd>" >&2
+    echo "usage: redroid.sh emu <start|cold|open|stop|restart|kill|resize <idx>|presets|logs|shell|screenshot|copy|doctor> <avd>" >&2
     return 1
   }
   case "$action" in
     start)      emu_start "$avd" ;;
     cold)       emu_start "$avd" cold ;;
     open)       emu_open "$avd" ;;
+    resize)     emu_resize "$avd" "${3:-}" ;;
+    presets)    emu_presets "$avd" ;;
     stop)       emu_stop "$avd" ;;
     restart)    emu_restart "$avd" ;;
     kill)       emu_kill "$avd" ;;
@@ -558,7 +623,7 @@ cmd_emu() {
     copy)       emu_copy "$avd" ;;
     doctor)     cmd_doctor ;;
     *)
-      echo "usage: redroid.sh emu <start|cold|open|stop|restart|kill|logs|shell|screenshot|copy|doctor> <avd>" >&2
+      echo "usage: redroid.sh emu <start|cold|open|stop|restart|kill|resize <idx>|presets|logs|shell|screenshot|copy|doctor> <avd>" >&2
       return 1
       ;;
   esac
@@ -899,8 +964,8 @@ commands:
   clear <v>               remove container and data volume
   status [v…]             print running/stopped per version
   waydroid [action]       Waydroid control: start|open|stop|restart|logs|shell|copy|screenshot|doctor
-  emulators               list AVDs (tab-separated: id, name, api, state, serial, size)
-  emu <action> <avd>      AVD control: start|cold|open|stop|restart|kill|logs|shell|screenshot|copy|doctor
+  emulators               list AVDs (tab-separated: id, name, api, state, serial, size, presets)
+  emu <action> <avd>      AVD control: start|cold|open|stop|restart|kill|resize <idx>|presets|logs|shell|screenshot|copy|doctor
   doctor                  write binder/net/docker diagnostics to a report
 EOF
 }
@@ -930,7 +995,7 @@ main() {
     status)     cmd_status "$@" ;;
     waydroid)   cmd_waydroid "${1:-start}" ;;
     emulators)  cmd_emulators ;;
-    emu)        cmd_emu "${1:-}" "${2:-}" ;;
+    emu)        cmd_emu "${1:-}" "${2:-}" "${3:-}" ;;
     doctor)     cmd_doctor ;;
     *)          usage; exit 1 ;;
   esac
