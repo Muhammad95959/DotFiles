@@ -20,7 +20,9 @@ Scope {
   id: state
 
   readonly property string home: Quickshell.env("HOME")
-  readonly property string staticLink: home + "/Backgrounds/active"
+  // The picture other tools show (hyprlock): the static wallpaper, or the
+  // cached first frame when a live wallpaper is active.
+  readonly property string activeLink: home + "/Backgrounds/active"
   readonly property string liveLink: home + "/Backgrounds/Live/active"
   readonly property string stateDir: {
     const x = Quickshell.env("XDG_STATE_HOME")
@@ -49,11 +51,28 @@ Scope {
   // A migrated state is written back once, so the JSON becomes the source of
   // truth instead of re-reading the legacy files on every start.
   property bool _needsWrite: false
+  // What activeLink currently resolves to, so the mirror is only rewritten
+  // when the picture changes.
+  property string _mirroredTo: ""
 
   function fileUrl(path) {
     if (!path)
       return ""
     return "file://" + path.split("/").map(c => c === "" ? "" : encodeURIComponent(c)).join("/")
+  }
+
+  // A live wallpaper has no image of its own, so the link points at its cached
+  // first frame. That frame only appears once the cache has extracted it, so
+  // this also runs on every cache revision; until then the static wallpaper
+  // stands in rather than leaving a broken link behind.
+  function _mirror() {
+    let target = state.mode === "live" ? WallpaperFrames.stillFor(state.livePath) : ""
+    if (target === "")
+      target = state.staticPath
+    if (target === "" || target === state._mirroredTo)
+      return
+    state._mirroredTo = target
+    Quickshell.execDetached(["ln", "-sfnr", target, state.activeLink])
   }
 
   function setStatic(path, animate, persist) {
@@ -105,16 +124,16 @@ Scope {
   function _emit(animate) {
     state.animate = animate
     state.revision++
+    _mirror()
   }
 
   function _write() {
     const doc = JSON.stringify({ version: 1, mode: state.mode, static: state.staticPath, live: state.livePath })
     const script = "mkdir -p \"$1\" && printf '%s\\n' \"$2\" > \"$1/wallpaper.json.tmp\" && mv -f \"$1/wallpaper.json.tmp\" \"$1/wallpaper.json\""
     Quickshell.execDetached(["sh", "-c", script, "sh", state.stateDir, doc])
-    if (state.staticPath !== "")
-      Quickshell.execDetached(["ln", "-sfnr", state.staticPath, state.staticLink])
     if (state.livePath !== "")
       Quickshell.execDetached(["ln", "-sfnr", state.livePath, state.liveLink])
+    _mirror()
   }
 
   function _restore(text) {
@@ -147,8 +166,12 @@ Scope {
     const value = line.substring(i + 1).trim()
     if (key === "mode")
       state.mode = value === "live" ? "live" : "static"
-    else if (key === "static" && value.length > 0)
-      state.staticPath = value
+    else if (key === "static" && value.length > 0) {
+      // A live wallpaper leaves its cached still behind; that is not a static
+      // wallpaper and the still is garbage collected.
+      if (!value.startsWith(WallpaperFrames.stillDir + "/"))
+        state.staticPath = value
+    }
     else if (key === "live" && value.length > 0)
       state.livePath = value
   }
@@ -160,6 +183,7 @@ Scope {
     state.animate = false
     state.restored = true
     state.revision++
+    _mirror()
     if (state._needsWrite) {
       state._needsWrite = false
       state._write()
@@ -168,6 +192,15 @@ Scope {
   }
 
   Component.onCompleted: readProc.running = true
+
+  // Frames are extracted in the background, so a live wallpaper's still may
+  // appear after the link was first written.
+  Connections {
+    target: WallpaperFrames
+    function onRevisionChanged() {
+      state._mirror()
+    }
+  }
 
   Process {
     id: readProc
@@ -186,7 +219,7 @@ Scope {
       "s=$(readlink -e \"$2\" 2>/dev/null || true)\n" +
       "l=$(readlink -e \"$3\" 2>/dev/null || true)\n" +
       "printf 'mode:%s\\nstatic:%s\\nlive:%s\\n' \"$m\" \"$s\" \"$l\"",
-      "sh", state.stateDir, state.staticLink, state.liveLink]
+      "sh", state.stateDir, state.activeLink, state.liveLink]
     stdout: SplitParser {
       onRead: data => state._migrated(data)
     }
