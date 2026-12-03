@@ -55,9 +55,15 @@ Scope {
       property string videoPath: ""
       property string videoShown: ""
       property string posterPath: ""
+      // Live -> live: the new video, waiting for its still to be on screen
+      // before the decoder opens it.
+      property string pendingVideo: ""
       property bool enteringLive: false
       property bool transitionAnimate: true
       property bool started: false
+      // False while the incoming still is being revealed: the decoder stalls
+      // the GUI thread when it spins up, which would freeze that fade.
+      property bool videoArmed: true
       property bool _applied: false
 
       // ── per-screen auto-pause ─────────────────────────────────────────
@@ -151,12 +157,27 @@ Scope {
         incomingPath = ""
       }
 
+      // A static wallpaper may still be fading in when the intent flips back to
+      // live; letting that reveal finish would tear the video down.
+      function _abortStaticReveal() {
+        if (incomingPath === "" && !stillReveal.running)
+          return
+        _cancelIncoming()
+        stillReveal.stop()
+        _clearStill()
+      }
+
       function _endLive() {
         enteringLive = false
         watchdog.stop()
+        videoArm.stop()
         videoShown = ""
+        pendingVideo = ""
+        // Clear the path before re-arming, or the loader would start a decoder
+        // for a video that is already on its way out.
         if (videoPath !== "")
           videoPath = ""
+        videoArmed = true
       }
 
       function _showStillNow(path) {
@@ -241,6 +262,12 @@ Scope {
         incomingFade.stop()
         stillFade.stop()
         stillReveal.stop()
+        // Leaving live: a decoder that has not started yet is no longer
+        // needed, and starting it would only stall this reveal.
+        videoArm.stop()
+        pendingVideo = ""
+        if (posterPath !== "")
+          _clearPoster()
         if (path === stillPath) {
           // Toggled back from live: bring the existing still back, no reload.
           _cancelIncoming()
@@ -270,11 +297,31 @@ Scope {
         if (!path)
           return
         transitionAnimate = animate
-        if (path === videoShown && posterPath === "")
+        if (path === pendingVideo)
           return
-        if (path === videoPath) {
+        if (path === videoShown && pendingVideo !== "") {
+          // The running video was picked again: drop the pending swap and the
+          // still that was covering it.
+          pendingVideo = ""
+          videoArm.stop()
+          if (posterPath !== "")
+            _hidePoster(true)
+          return
+        }
+        if (path === videoShown && posterPath === "") {
+          // The video is the current picture; a static wallpaper must not keep
+          // fading in and end the live layer behind our back.
+          _abortStaticReveal()
+          return
+        }
+        if (path === videoPath && pendingVideo === "") {
+          // Synced again while the first frame is still pending: keep the still
+          // on screen and make sure the decoder is not left disarmed.
+          _abortStaticReveal()
           if (videoShown === "" && posterPath === "" && stillPath === "")
             _showPoster(path, false)
+          if (!videoArmed && !videoArm.running)
+            videoArm.restart()
           return
         }
         _cancelIncoming()
@@ -282,18 +329,50 @@ Scope {
         stillFade.stop()
         if (stillPath !== "" && still.opacity < 1)
           still.opacity = 1
-        videoPath = path
-        if (stillPath !== "" && videoShown === "") {
-          // Fade the static wallpaper out once the video has a frame.
+        const frameFirst = stillPath !== "" && videoShown === ""
+        const coldFirst = !frameFirst && videoShown === ""
+        // Disarm before the path lands, or the loader would spin the decoder
+        // up for a moment and then drop it again.
+        if (frameFirst || coldFirst)
+          videoArmed = false
+        if (frameFirst) {
+          // Frame first: put the video's cached still over the static
+          // wallpaper, then start the decoder once it is visible. The decoder
+          // stalls the GUI thread when it spins up, which would otherwise
+          // freeze this reveal halfway.
+          videoPath = path
           enteringLive = true
           watchdog.restart()
+          _startAfterPoster(path, animate, true)
         } else if (videoShown !== "") {
-          // Live -> live: fade the new still over the running video.
-          _showPoster(path, animate)
+          // Live -> live: the running video stays until the new still has
+          // faded in, then the decoder swaps in behind it.
+          pendingVideo = path
+          if (!_startAfterPoster(path, animate, false)) {
+            pendingVideo = ""
+            videoPath = path
+          }
         } else {
           // Startup: paint the cached still before the video exists.
-          _showPoster(path, false)
+          videoPath = path
+          _startAfterPoster(path, false, true)
         }
+      }
+
+      // Puts the cached still on screen and arms the decoder once it is
+      // visible. A video with no cached frame starts right away instead, so a
+      // first run is never worse than before.
+      function _startAfterPoster(path, animate, allowFallback) {
+        if (!_showPoster(path, animate)) {
+          if (allowFallback)
+            videoArmed = true
+          return false
+        }
+        // One frame for a cut, past the 200 ms fade for a fade, so the decoder
+        // stall never lands inside the reveal.
+        videoArm.interval = animate ? 260 : 16
+        videoArm.restart()
+        return true
       }
 
       function _onFirstFrame() {
@@ -302,7 +381,11 @@ Scope {
         if (enteringLive) {
           enteringLive = false
           if (stillPath !== "") {
-            if (transitionAnimate) {
+            if (posterPath !== "") {
+              // The poster is covering the still; fade only the poster out so
+              // the still never shows through during the reveal.
+              _clearStill()
+            } else if (transitionAnimate) {
               stillFade.from = still.opacity
               stillFade.restart()
             } else {
@@ -311,14 +394,15 @@ Scope {
           }
         }
         if (posterPath !== "")
-          _hidePoster(true)
+          _hidePoster(transitionAnimate)
       }
 
       function _onFramesRevision() {
         // A still that was being extracted when the video started can fill
         // the screen now, as long as the video has not painted yet.
-        if (videoPath !== "" && videoShown === "" && posterPath === "" && !enteringLive)
-          _showPoster(videoPath, false)
+        const target = pendingVideo !== "" ? pendingVideo : videoPath
+        if (target !== "" && videoShown !== target && posterPath === "")
+          _showPoster(target, false)
       }
 
       function sync() {
@@ -350,6 +434,22 @@ Scope {
         id: startTimer
         interval: 300
         onTriggered: win.started = true
+      }
+
+      // Enables the decoder once the incoming still is on screen. The timer is
+      // a backstop as well: an interrupted transition must never leave the
+      // video permanently disarmed.
+      Timer {
+        id: videoArm
+        interval: 260
+        onTriggered: {
+          // Live -> live: the still is on screen, so the swap cannot freeze.
+          if (win.pendingVideo !== "") {
+            win.videoPath = win.pendingVideo
+            win.pendingVideo = ""
+          }
+          win.videoArmed = true
+        }
       }
 
       Timer {
@@ -428,7 +528,7 @@ Scope {
         id: videoLoader
         z: 0
         anchors.fill: parent
-        active: win.started && win.videoPath !== ""
+        active: win.started && win.videoArmed && win.videoPath !== ""
         sourceComponent: Component {
           VideoStage {
             source: win.videoPath
