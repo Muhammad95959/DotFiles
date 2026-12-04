@@ -434,6 +434,7 @@ fitwaydroid() {
     echo "Waiting for waydroid window..."
     sleep 1
   done
+  adb -s 192.168.240.112:5555 shell wm density 190
   while ! waydroid adb connect; do
     echo "Waiting for waydroid to be ready..."
     sleep 1
