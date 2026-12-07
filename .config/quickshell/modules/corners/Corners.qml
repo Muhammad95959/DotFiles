@@ -12,10 +12,18 @@ Scope {
   id: root
   property bool visible: false
   function toggle() { visible ? close() : open() }
-  function open() { visible = true; selectedIndex = -1 }
+
+  readonly property int edgeMargin: 10
+  readonly property int cellGap: 8
+  readonly property var defaultSize: [800, 450]
+
+  function open() { visible = true; selectedIndex = -1; activeFloating = false; activeSize = defaultSize; _queryWindow(_applyInfo) }
   function close() { visible = false }
 
   property int selectedIndex: -1
+  // Floating windows are only moved, so the preview mirrors their real size.
+  property bool activeFloating: false
+  property var activeSize: defaultSize
 
   readonly property var zones: [
     { key: "topleft",     label: "top left",     hint: "a", qt: Qt.Key_A, icon: "↖", col: 0, row: 0 },
@@ -34,118 +42,126 @@ Scope {
     return zones[idx]
   }
 
-  function indexForKey(eventKey) {
-    for (let i = 0; i < zones.length; i++) if (zones[i].qt === eventKey) return i
+  function indexOf(field, value) {
+    for (let i = 0; i < zones.length; i++) if (zones[i][field] === value) return i
     return -1
+  }
+
+  // Usable area: everything below the bar, inset from the screen edges.
+  function bounds(sw, sh) {
+    const ux = edgeMargin
+    const uy = Theme.barHeight + edgeMargin
+    return {
+      ux: ux,
+      uy: uy,
+      uw: Math.max(1, sw - edgeMargin * 2),
+      uh: Math.max(1, sh - uy - edgeMargin)
+    }
+  }
+
+  function cellFor(z, sw, sh) {
+    const b = bounds(sw, sh)
+    const hw = Math.max(1, Math.round((b.uw - cellGap) / 2))
+    const hh = Math.max(1, Math.round((b.uh - cellGap) / 2))
+    return { w: z.col === 1 ? b.uw : hw, h: z.row === 1 ? b.uh : hh }
+  }
+
+  // Places a fixed-size rect in a zone, corner- and edge-anchored by col/row.
+  function placeRect(z, sw, sh, w, h) {
+    const b = bounds(sw, sh)
+    const cx = z.col === 0 ? b.ux : (z.col === 1 ? b.ux + (b.uw - w) / 2 : b.ux + b.uw - w)
+    const cy = z.row === 0 ? b.uy : (z.row === 1 ? b.uy + (b.uh - h) / 2 : b.uy + b.uh - h)
+    return {
+      x: Math.round(Math.min(Math.max(cx, b.ux), Math.max(b.ux + b.uw - w, b.ux))),
+      y: Math.round(Math.min(Math.max(cy, b.uy), Math.max(b.uy + b.uh - h, b.uy))),
+      w: w,
+      h: h
+    }
   }
 
   function geomFor(idx, sw, sh) {
     const z = zoneAt(idx)
     if (!z) return { x: 0, y: 0, w: 100, h: 100 }
-    const gx = 10, gt = Theme.barHeight + 10, gb = 10, gap = 8
-    const uw = sw - gx * 2
-    const uh = sh - gt - gb
-    const hw = Math.round((uw - gap) / 2)
-    const hh = Math.round((uh - gap) / 2)
-    const ux = gx, uy = gt
-    switch (z.key) {
-    case "topleft":     return { x: ux,          y: uy,          w: hw, h: hh }
-    case "top":         return { x: ux,          y: uy,          w: uw, h: hh }
-    case "topright":    return { x: ux + hw + 8, y: uy,          w: hw, h: hh }
-    case "left":        return { x: ux,          y: uy,          w: hw, h: uh }
-    case "center":      return { x: Math.round((sw - 900) / 2), y: Math.round((sh - 600) / 2), w: 0, h: 0 }
-    case "right":       return { x: ux + hw + 8, y: uy,          w: hw, h: uh }
-    case "bottomleft":  return { x: ux,          y: uy + hh + 8, w: hw, h: hh }
-    case "bottom":      return { x: ux,          y: uy + hh + 8, w: uw, h: hh }
-    case "bottomright": return { x: ux + hw + 8, y: uy + hh + 8, w: hw, h: hh }
-    default:            return { x: ux,          y: uy,          w: hw, h: hh }
-    }
+    const c = cellFor(z, sw, sh)
+    return placeRect(z, sw, sh, c.w, c.h)
   }
 
   function hintPos(idx, sw, sh) {
     const z = zoneAt(idx)
     if (!z) return { x: sw / 2, y: sh / 2 }
-    const ex = 112
-    const eyTop = Theme.barHeight + 112
-    const eyBot = sh - 112
-    const cx = z.col === 0 ? ex : (z.col === 1 ? sw / 2 : sw - ex)
-    const cy = z.row === 0 ? eyTop : (z.row === 1 ? sh / 2 : eyBot)
-    return { x: cx, y: cy }
+    const inset = 112
+    const b = bounds(sw, sh)
+    return {
+      x: z.col === 0 ? inset : (z.col === 1 ? sw / 2 : sw - inset),
+      y: z.row === 0 ? b.uy + inset : (z.row === 1 ? b.uy + b.uh / 2 : b.uy + b.uh - inset)
+    }
   }
 
-  // floating windows are moved, never resized
-  property int pendingIdx: -1
-  property real pendingSW: 0
-  property real pendingSH: 0
-  property string _accumWin: ""
+  property string _winJson: ""
+  property var _winCb: null
+
+  function _queryWindow(cb) {
+    _winCb = cb
+    // An in-flight query already targets the same window; reuse its result.
+    if (winProc.running) return
+    _winJson = ""
+    winProc.running = true
+  }
+
+  function _winDone() {
+    if (!_winCb) return
+    const cb = _winCb
+    _winCb = null
+    let info = {}
+    try { info = JSON.parse(_winJson || "{}") } catch (e) { console.warn("corners: bad activewindow json", e) }
+    cb(info)
+  }
 
   Process {
     id: winProc
-    command: ["sh", "-c", "hyprctl activewindow -j 2>/dev/null"]
-    stdout: StdioCollector { waitForEnd: true; onStreamFinished: { root._accumWin = String(text || "") } }
-    onExited: root.placeWindow()
+    command: ["hyprctl", "activewindow", "-j"]
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: { root._winJson = String(text || ""); root._winDone() } }
+    onExited: root._winDone()
+  }
+
+  function _applyInfo(info) {
+    if (!info.address) { activeFloating = false; activeSize = defaultSize; return }
+    activeFloating = Boolean(info.floating)
+    if (info.size && info.size.length === 2) activeSize = info.size
   }
 
   function snapAt(idx, sw, sh) {
     const z = zoneAt(idx)
     if (!z) return
     if (z.key === "center") {
-      Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.window.float({ action = \"on\" })"])
-      Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.window.center()"])
+      Hypr.batch([Hypr.floatOn(), Hypr.center()])
       close()
       return
     }
-    pendingIdx = idx
-    pendingSW = sw
-    pendingSH = sh
-    _accumWin = ""
-    winProc.running = true
+    _queryWindow(info => _place(info, z, sw, sh))
   }
 
-  function placeWindow() {
-    try {
-      const info = JSON.parse(_accumWin || "{}")
-      if (!info.address) { close(); return }
-      const z = zoneAt(pendingIdx)
-      if (!z) { close(); return }
-      Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.window.float({ action = \"on\" })"])
-      if (info.floating) {
-        const sz = info.size || [800, 450]
-        const p = anchorFor(z.key, sz[0], sz[1], pendingSW, pendingSH)
-        Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.window.move({ x = " + Math.round(p.x) + ", y = " + Math.round(p.y) + " })"])
-      } else {
-        const g = geomFor(pendingIdx, pendingSW, pendingSH)
-        Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.window.resize({ x = " + Math.round(g.w) + ", y = " + Math.round(g.h) + " })"])
-        Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.window.move({ x = " + Math.round(g.x) + ", y = " + Math.round(g.y) + " })"])
-      }
-    } catch (e) { console.warn("corners place fail", e) }
-    close()
-  }
-
-  function anchorFor(key, w, h, sw, sh) {
-    const gx = 10, gt = Theme.barHeight + 10, gb = 10
-    let x = gx, y = gt
-    switch (key) {
-    case "topleft":     x = gx;            y = gt;            break
-    case "top":         x = (sw - w) / 2;  y = gt;            break
-    case "topright":    x = sw - gx - w;   y = gt;            break
-    case "left":        x = gx;            y = (sh - h) / 2;  break
-    case "right":       x = sw - gx - w;   y = (sh - h) / 2;  break
-    case "bottomleft":  x = gx;            y = sh - gb - h;   break
-    case "bottom":      x = (sw - w) / 2;  y = sh - gb - h;   break
-    case "bottomright": x = sw - gx - w;   y = sh - gb - h;   break
-    default:            x = gx;            y = gt;            break
+  function _place(info, z, sw, sh) {
+    if (!info.address) { close(); return }
+    const cmds = [Hypr.floatOn()]
+    if (info.floating) {
+      const sz = info.size || defaultSize
+      const p = placeRect(z, sw, sh, sz[0], sz[1])
+      cmds.push(Hypr.move(p.x, p.y))
+    } else {
+      const c = cellFor(z, sw, sh)
+      const g = placeRect(z, sw, sh, c.w, c.h)
+      cmds.push(Hypr.resize(g.w, g.h), Hypr.move(g.x, g.y))
     }
-    x = Math.min(Math.max(Math.round(x), gx), Math.max(sw - gx - w, gx))
-    y = Math.min(Math.max(Math.round(y), gt), Math.max(sh - gb - h, gt))
-    return { x: x, y: y }
+    Hypr.batch(cmds)
+    close()
   }
 
   function step(dr, dc) {
     const z = zoneAt(selectedIndex)
-    if (!z) { selectedIndex = 4; return }
-    let nr = Math.min(2, Math.max(0, z.row + dr))
-    let nc = Math.min(2, Math.max(0, z.col + dc))
+    if (!z) { selectedIndex = indexOf("key", "center"); return }
+    const nr = Math.min(2, Math.max(0, z.row + dr))
+    const nc = Math.min(2, Math.max(0, z.col + dc))
     for (let i = 0; i < zones.length; i++) {
       if (zones[i].row === nr && zones[i].col === nc) { selectedIndex = i; return }
     }
@@ -159,11 +175,10 @@ Scope {
       PanelWindow {
         required property var modelData
         screen: modelData
-        visible: root.visible
         color: "transparent"
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.layer: WlrLayer.Overlay
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
+        WlrLayershell.keyboardFocus: modelData === Screens.focusedScreen() ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
         WlrLayershell.namespace: "quickshell-corners"
         anchors { top: true; bottom: true; left: true; right: true }
 
@@ -173,21 +188,10 @@ Scope {
           focus: true
           // never assume cursor position until it first moves
           property bool mouseArmed: false
-          property real enterFade: 0
-          NumberAnimation {
-            id: enterAnim
-            target: overlay
-            property: "enterFade"
-            to: 1
-            duration: 220
-            easing.type: Easing.OutCubic
-          }
 
           Rectangle {
             anchors.fill: parent
             color: Theme.dim
-            opacity: root.visible ? 1 : 0
-            Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
             MouseArea {
               anchors.fill: parent
               hoverEnabled: true
@@ -196,22 +200,28 @@ Scope {
             }
           }
 
-          Rectangle { x: parent.width / 3; y: Theme.barHeight; width: 1; height: parent.height - Theme.barHeight; color: Theme.fg; opacity: 0.07 }
-          Rectangle { x: parent.width * 2 / 3; y: Theme.barHeight; width: 1; height: parent.height - Theme.barHeight; color: Theme.fg; opacity: 0.07 }
-          Rectangle { x: 0; y: Theme.barHeight + (parent.height - Theme.barHeight) / 3; width: parent.width; height: 1; color: Theme.fg; opacity: 0.07 }
-          Rectangle { x: 0; y: Theme.barHeight + (parent.height - Theme.barHeight) * 2 / 3; width: parent.width; height: 1; color: Theme.fg; opacity: 0.07 }
+          Rectangle { x: parent.width / 2; y: Theme.barHeight; width: 1; height: parent.height - Theme.barHeight; color: Theme.fg; opacity: 0.07 }
+          Rectangle { x: 0; y: (Theme.barHeight + parent.height) / 2; width: parent.width; height: 1; color: Theme.fg; opacity: 0.07 }
 
           // preview jumps in place; sliding reads as other hints flashing
           Rectangle {
             id: preview
-            property var g: root.geomFor(root.selectedIndex, overlay.width, overlay.height)
-            property bool isCenter: root.zoneAt(root.selectedIndex) && root.zoneAt(root.selectedIndex).key === "center"
+            property var g: {
+              const z = root.zoneAt(root.selectedIndex)
+              if (!z) return { x: 0, y: 0, w: 0, h: 0 }
+              if (z.key === "center" || root.activeFloating) {
+                const b = root.bounds(overlay.width, overlay.height)
+                const sz = root.activeSize
+                return root.placeRect(z, overlay.width, overlay.height, Math.min(sz[0], b.uw), Math.min(sz[1], b.uh))
+              }
+              return root.geomFor(root.selectedIndex, overlay.width, overlay.height)
+            }
             property real pop: 1
             visible: root.selectedIndex >= 0
-            x: isCenter ? (overlay.width - width) / 2 : g.x
-            y: isCenter ? (overlay.height - height) / 2 : g.y
-            width: isCenter ? 420 : g.w
-            height: isCenter ? 260 : g.h
+            x: g.x
+            y: g.y
+            width: g.w
+            height: g.h
             radius: Theme.radiusLg
             color: Qt.alpha(Theme.accent, 0.16)
             border.color: Theme.accent
@@ -256,7 +266,6 @@ Scope {
                 anchors.centerIn: parent
                 width: 64; height: 64
                 scale: hintRoot.isSel ? 1.14 : 1
-                opacity: overlay.enterFade
                 Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
                 Rectangle {
@@ -278,7 +287,7 @@ Scope {
                   radius: width / 2
                   color: hintRoot.isSel ? Theme.fg : Theme.bg
                   border.color: hintRoot.isSel ? Theme.fg : Theme.border
-                  border.width: hintRoot.isSel ? 2 : 1.4
+                  border.width: hintRoot.isSel ? 2 : 1
                   Behavior on color { ColorAnimation { duration: 120 } }
 
                   Column {
@@ -329,22 +338,11 @@ Scope {
             if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
               root.snapAt(root.selectedIndex, overlay.width, overlay.height); event.accepted = true; return
             }
-            const idx = root.indexForKey(event.key)
+            const idx = root.indexOf("qt", event.key)
             if (idx >= 0) { root.selectedIndex = idx; root.snapAt(idx, overlay.width, overlay.height); event.accepted = true; return }
           }
 
-          Component.onCompleted: if (root.visible) { overlay.enterFade = 1; forceActiveFocus() }
-          Connections {
-            target: root
-            function onVisibleChanged() {
-              if (root.visible) {
-                overlay.mouseArmed = false
-                overlay.enterFade = 0
-                enterAnim.restart()
-                overlay.forceActiveFocus()
-              }
-            }
-          }
+          Component.onCompleted: forceActiveFocus()
         }
       }
     }
@@ -356,13 +354,10 @@ Scope {
     function open(): string { root.open(); return "ok" }
     function close(): string { root.close(); return "ok" }
     function moveTo(corner: string): string {
-      const names = { topleft: 0, top: 1, topright: 2, left: 3, center: 4, right: 5, bottomleft: 6, bottom: 7, bottomright: 8 }
-      const idx = names[corner.toLowerCase()]
-      if (idx === undefined) return "unknown corner: " + corner
-      const scr = Quickshell.screens.length > 0 ? Quickshell.screens[0] : null
-      const sw = scr && scr.width ? scr.width : 1920
-      const sh = scr && scr.height ? scr.height : 1080
-      root.snapAt(idx, sw, sh)
+      const idx = root.indexOf("key", corner.toLowerCase())
+      if (idx < 0) return "unknown corner: " + corner
+      const scr = Screens.focusedScreen()
+      root.snapAt(idx, Screens.widthOf(scr, 1920), Screens.heightOf(scr, 1080))
       return "ok"
     }
   }

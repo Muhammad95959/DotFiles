@@ -5,7 +5,6 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
-import Quickshell.Wayland
 
 import "../common"
 
@@ -14,202 +13,223 @@ Scope {
 
   property bool visible: false
   function toggle() { visible ? close() : open() }
-  function open() { visible = true; query = ""; selectedIndex = 0; _altHeld = false; _blockHover = true; _showActions = false; refresh() }
-  function close() { visible = false; query = ""; selectedIndex = 0; _altHeld = false; _showActions = false }
+  function open() { visible = true; query = ""; selectedIndex = 0; _showActions = false; hints.reset(); refresh() }
+  function close() {
+    visible = false
+    query = ""
+    selectedIndex = 0
+    _showActions = false
+    hints.reset()
+    _target = null
+    view = "All"
+  }
 
   property string query: ""
+  property string view: "All"
   property int selectedIndex: 0
   property int actionIndex: 0
-  property bool _showActions: false
-  property var _targetUnit: null
-  property var allEntries: []
-  property string sourceFilter: "All"
-  property string strategyFilter: "Files"
-  property bool _altHeld: false
-  property bool _blockHover: false
 
-  // 8 rows per page; width follows the 800x600 aspect
+  property var allUnits: []
+  property bool loading: false
+
+  property bool _showActions: false
+  property var _target: null
+  property int _unitIndex: 0
+  property string _pendingLabel: ""
+
+  readonly property string scriptPath: Quickshell.shellDir + "/modules/systemd/units.py"
+
   property int rowsVisible: 8
   property real aspect: 4 / 3
-  readonly property int _rowH: _showActions ? 38 : 44
-  readonly property int _rowGap: 6
-  readonly property int listH: rowsVisible * _rowH + (rowsVisible - 1) * _rowGap
+  readonly property int _unitRowH: 44
+  readonly property int _actionRowH: 36
+  readonly property int _gap: 6
+  readonly property int listH: rowsVisible * _unitRowH + (rowsVisible - 1) * _gap
+  // Fixed width basis: header, search, chips, hints, spacings, margins.
+  readonly property int panelH: 32 + 42 + 28 + 14 + 4 * 12 + 32 + listH
 
-  readonly property var sourceFilters: [
-    { key: "All", label: "All" },
-    { key: "User", label: "User" },
-    { key: "System", label: "System" }
+  readonly property var views: [
+    { key: "All", label: "All", hint: "A" },
+    { key: "System", label: "System", hint: "S" },
+    { key: "User", label: "User", hint: "U" },
+    { key: "Active", label: "Active", hint: "C" },
+    { key: "Enabled", label: "Enabled", hint: "E" },
+    { key: "Failed", label: "Failed", hint: "F" }
   ]
 
-  readonly property var strategyFilters: [
-    { key: "Files", label: "Files" },
-    { key: "Running", label: "Running" },
-    { key: "Both", label: "Both" }
-  ]
+  readonly property int failedCount: {
+    let n = 0
+    for (let i = 0; i < allUnits.length; i++)
+      if (allUnits[i].active === "failed") n++
+    return n
+  }
 
-  readonly property var allActions: [
-    { key: "enable", label: "enable", icon: "󰄬", hint: "Alt+E" },
-    { key: "disable", label: "disable", icon: "󰅖", hint: "Alt+D" },
-    { key: "stop", label: "stop", icon: "󰓛", hint: "Alt+K" },
-    { key: "restart", label: "restart", icon: "󰑓", hint: "Alt+R" },
-    { key: "tail", label: "tail", icon: "󰈙", hint: "Alt+T" },
-    { key: "boot_logs", label: "boot_logs", icon: "󰍛", hint: "Alt+L" }
-  ]
+  function matchesView(u) {
+    switch (view) {
+    case "Active": return u.active === "active" || u.active === "failed"
+    case "Failed": return u.active === "failed"
+    case "Enabled": return u.file === "enabled" || u.file === "enabled-runtime"
+    case "User": return u.scope === "user"
+    case "System": return u.scope === "system"
+    default: return true
+    }
+  }
 
   readonly property var filtered: {
     const q = query.toLowerCase().trim()
-    const sf = sourceFilter
-    let list = []
-    for (let i = 0; i < allEntries.length; i++) {
-      const e = allEntries[i]
-      if (sf === "User" && e.scope !== "user") continue
-      if (sf === "System" && e.scope !== "system") continue
-      if (q !== "") {
-        const hay = (e.name + " " + e.state + " " + e.scope).toLowerCase()
-        const toks = q.split(/\s+/)
+    const toks = q === "" ? [] : q.split(/\s+/)
+    // A query searches everything; tabs only filter browsing. Otherwise a
+    // typed name can miss a stopped unit just because of the open tab.
+    const searching = toks.length > 0
+    let out = []
+    for (let i = 0; i < allUnits.length; i++) {
+      const u = allUnits[i]
+      if (!searching && !matchesView(u)) continue
+      if (searching) {
+        const hay = (u.name + " " + u.desc + " " + u.sub + " " + u.scope).toLowerCase()
         let ok = true
         for (let t = 0; t < toks.length; t++) if (!hay.includes(toks[t])) { ok = false; break }
         if (!ok) continue
       }
-      list.push(e)
+      out.push(u)
     }
-    return list
+    return out
   }
 
-  readonly property var filteredActions: {
-    const q = query.toLowerCase().trim()
-    if (q === "") return allActions
-    const toks = q.split(/\s+/)
-    return allActions.filter(a => {
-      const hay = (a.key + " " + a.label).toLowerCase()
-      for (let t = 0; t < toks.length; t++) if (!hay.includes(toks[t])) return false
-      return true
-    })
+  // Verbs are derived from the unit's own state, so there is no dead entry
+  // like "enable" on a static unit or "stop" on something already stopped.
+  readonly property var actions: {
+    const u = _target
+    if (!u) return []
+    let out = []
+    if (u.active === "active") out.push({ key: "stop", label: "stop", icon: "󰓛" })
+    else out.push({ key: "start", label: "start", icon: "󰐊" })
+    out.push({ key: "restart", label: "restart", icon: "󰑓" })
+    if (u.file === "enabled" || u.file === "enabled-runtime") out.push({ key: "disable", label: "disable", icon: "󰅖" })
+    else if (u.file === "disabled") out.push({ key: "enable", label: "enable", icon: "󰄬" })
+    if (u.active === "failed") out.push({ key: "reset-failed", label: "reset-failed", icon: "󰃢" })
+    out.push({ key: "logs", label: "logs", icon: "󰈙" })
+    return out
   }
 
-  function handleAltFilter(keyCode) {
-    if (keyCode === Qt.Key_A) { sourceFilter = "All"; return true }
-    if (keyCode === Qt.Key_U) { sourceFilter = "User"; return true }
-    if (keyCode === Qt.Key_S) { sourceFilter = "System"; return true }
-    if (keyCode === Qt.Key_F) { strategyFilter = "Files"; return true }
-    if (keyCode === Qt.Key_R) { strategyFilter = "Running"; return true }
-    if (keyCode === Qt.Key_B) { strategyFilter = "Both"; return true }
-    return false
+  function stateColor(u) {
+    if (!u) return Theme.border
+    if (u.active === "failed") return Theme.urgent
+    if (u.active === "active") return "#a6e3a1"
+    if (u.file === "enabled" || u.file === "enabled-runtime") return Theme.accent
+    if (u.file === "disabled") return Qt.alpha(Theme.fg, 0.45)
+    return Qt.alpha(Theme.fg, 0.22)
   }
 
-  function statusColor(state) {
-    const s = String(state || "").toLowerCase()
-    if (s === "enabled" || s === "active" || s === "running" || s === "enabled-runtime") return "#a6e3a1"
-    if (s === "failed" || s === "masked" || s === "masked-runtime" || s === "bad") return Theme.urgent
-    if (s === "disabled" || s === "inactive" || s === "dead") return Qt.alpha(Theme.fg, 0.45)
-    if (s === "static" || s === "alias" || s === "indirect" || s === "generated" || s === "transient") return Qt.alpha(Theme.fg, 0.25)
-    return Theme.border
+  function stateLabel(u) {
+    if (!u) return ""
+    if (u.active === "active" || u.active === "failed") return u.sub
+    const f = u.file || ""
+    if (f === "enabled-runtime") return "enabled"
+    if (f === "masked-runtime") return "masked"
+    return f !== "" ? f : "inactive"
   }
 
-  function _markKeyboard() { _blockHover = true }
-
-  onQueryChanged: {
+  function setView(k) {
+    view = k
     selectedIndex = 0
-    actionIndex = 0
   }
-  onSourceFilterChanged: { selectedIndex = 0; _blockHover = true }
-  onStrategyFilterChanged: { selectedIndex = 0; _blockHover = true; refresh() }
-  onVisibleChanged: {
-    _altHeld = false
-    if (visible) {
-      query = ""
-      selectedIndex = 0
-      actionIndex = 0
-      _showActions = false
-      _blockHover = true
-      refresh()
-    } else {
-      query = ""
-      selectedIndex = 0
-    }
-  }
+
+  onQueryChanged: selectedIndex = 0
 
   function refresh() {
-    allEntries = []
-    const strat = strategyFilter
-    realFetch.command = ["sh", "-c", "SYSTEMD_STRATEGY='" + strat.replace(/'/g, "'\\''") + "' python3 << 'PY'\nimport subprocess, json, os\nstrategy=os.environ.get('SYSTEMD_STRATEGY','Files')\nentries=[]\nscopes=['user','system']\nfor scope in scopes:\n    base=['systemctl'] + (['--user'] if scope=='user' else [])\n    if strategy in ('Files','Both'):\n        try:\n            out=subprocess.check_output(base+['list-unit-files','--no-legend','--no-pager'], text=True, stderr=subprocess.DEVNULL, timeout=5)\n            for line in out.splitlines():\n                line=line.strip()\n                if not line: continue\n                parts=line.split()\n                if len(parts)<2: continue\n                name=parts[0].split('/')[-1]\n                state=parts[1]\n                entries.append({'name':name,'state':state,'scope':scope,'active':'','strategy':'files'})\n        except Exception: pass\n    if strategy in ('Running','Both'):\n        try:\n            out=subprocess.check_output(base+['list-units','--all','--no-legend','--no-pager','--plain'], text=True, stderr=subprocess.DEVNULL, timeout=5)\n            for line in out.splitlines():\n                line=line.strip()\n                if not line: continue\n                parts=line.split()\n                if len(parts)<3: continue\n                name=parts[0]\n                active=parts[2] if len(parts)>2 else ''\n                if not any(e['name']==name and e['scope']==scope for e in entries):\n                    entries.append({'name':name,'state':active,'scope':scope,'active':active,'strategy':'running'})\n        except Exception: pass\nuniq={}\nfor e in entries:\n    k=e['name']+'|'+e['scope']\n    if k not in uniq: uniq[k]=e\nsorted_entries=sorted(uniq.values(), key=lambda x: x['name'].lower())\nimport json as _j\nprint(_j.dumps(sorted_entries))\nPY\n"]
-    realFetch.running = true
+    loading = true
+    unitsProc.running = true
   }
 
-  function executeAction(unit, actionKey) {
-    if (!unit || !actionKey) return
-    const name = unit.name
-    const scope = unit.scope
-    const isUser = scope === "user"
-    let cmd = ""
-    let useTerm = false
-    if (actionKey === "tail") {
-      cmd = isUser ? "journalctl --user -u '" + name.replace(/'/g, "'\\''") + "' -f" : "journalctl -u '" + name.replace(/'/g, "'\\''") + "' -f"
-      useTerm = true
-    } else if (actionKey === "boot_logs") {
-      cmd = isUser ? "journalctl --user -u '" + name.replace(/'/g, "'\\''") + "' --boot" : "journalctl -u '" + name.replace(/'/g, "'\\''") + "' --boot"
-      useTerm = true
-    } else {
-      const base = isUser ? "systemctl --user " + actionKey + " '" + name.replace(/'/g, "'\\''") + "'" : "pkexec systemctl " + actionKey + " '" + name.replace(/'/g, "'\\''") + "'"
-      cmd = base
+  function activate() {
+    if (_showActions) { runAction(actionIndex); return }
+    const list = filtered
+    if (selectedIndex < 0 || selectedIndex >= list.length) return
+    _unitIndex = selectedIndex
+    _target = list[selectedIndex]
+    _showActions = true
+    actionIndex = 0
+  }
+
+  function back() {
+    _showActions = false
+    _target = null
+    selectedIndex = Nav.at(filtered.length, _unitIndex)
+  }
+
+  function runAction(idx) {
+    const u = _target
+    const acts = actions
+    if (!u || idx < 0 || idx >= acts.length) return
+    const key = acts[idx].key
+    const name = shq(u.name)
+    const scopeFlag = u.scope === "user" ? " --user" : ""
+
+    if (key === "logs") {
+      Quickshell.execDetached(["sh", "-c", "kitty -e --hold journalctl" + scopeFlag + " -u " + name])
+      close()
+      return
     }
-    if (useTerm) {
-      const termCmd = "kitty --hold sh -c \"" + cmd.replace(/"/g, "\\\"") + "; echo \"\\n[Press Enter to close]\"; read\""
-      Quickshell.execDetached(["sh", "-c", termCmd + " &"])
-    } else {
-      Quickshell.execDetached(["sh", "-c", "out=$(" + cmd + " 2>&1 | head -n 20); notify-send -t 2500 'systemd " + actionKey + "' \"$out\" 2>/dev/null; " + cmd + " >/dev/null 2>&1 &"])
-    }
+
+    const prefix = u.scope === "user" ? "systemctl --user " : "pkexec systemctl "
+    _pendingLabel = u.name + " " + key
+    runner.command = ["sh", "-c", prefix + key + " " + name + " 2>&1"]
+    runner.running = true
     close()
   }
 
-  function activateAt(idx) {
-    const list = filtered
-    if (idx < 0 || idx >= list.length) return
-    const unit = list[idx]
+  function shq(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'" }
+
+  function move(delta, wrap) {
     if (_showActions) {
-      const acts = filteredActions
-      if (actionIndex < 0 || actionIndex >= acts.length) return
-      executeAction(_targetUnit, acts[actionIndex].key)
+      actionIndex = wrap ? Nav.wrap(actions.length, actionIndex, delta) : Nav.clamp(actions.length, actionIndex, delta)
       return
     }
-    _targetUnit = unit
-    _showActions = true
-    actionIndex = 0
-    query = ""
-  }
-
-  function move(delta) {
-    _markKeyboard()
-    if (_showActions) { actionIndex = Nav.wrap(filteredActions.length, actionIndex, delta); return }
-    selectedIndex = Nav.wrap(filtered.length, selectedIndex, delta)
-  }
-  function moveNoWrap(delta) {
-    _markKeyboard()
-    if (_showActions) { actionIndex = Nav.clamp(filteredActions.length, actionIndex, delta); return }
-    selectedIndex = Nav.clamp(filtered.length, selectedIndex, delta)
+    selectedIndex = wrap ? Nav.wrap(filtered.length, selectedIndex, delta) : Nav.clamp(filtered.length, selectedIndex, delta)
   }
   function pageMove(dir) {
-    _markKeyboard()
-    if (_showActions) { actionIndex = Nav.page(filteredActions.length, actionIndex, 1, root.rowsVisible, dir); return }
-    const ni = Nav.page(filtered.length, selectedIndex, 1, root.rowsVisible, dir)
+    if (_showActions) { actionIndex = Nav.clamp(actions.length, actionIndex, dir * 4); return }
+    const ni = Nav.page(filtered.length, selectedIndex, 1, rowsVisible, dir)
     selectedIndex = ni
-    try { Nav.snap(listView, ni, 1, root.rowsVisible) } catch (e) {}
+    Nav.snap(listView, ni, 1, rowsVisible)
   }
 
+  Hints { id: hints }
+  property alias altHeld: hints.held
+
   Process {
-    id: realFetch
-    running: false
+    id: unitsProc
+    command: ["python3", root.scriptPath]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
         try {
           const arr = JSON.parse(String(text || "[]"))
-          let out = []
-          for (let e of arr) if (e.name) out.push(e)
-          root.allEntries = out
-          if (root.selectedIndex >= root.filtered.length) root.selectedIndex = 0
-        } catch (e) { root.allEntries = [] }
+          root.allUnits = arr.filter(u => u && u.name)
+        } catch (e) {
+          root.allUnits = []
+        }
+        root.loading = false
+        Qt.callLater(() => {
+          root.selectedIndex = Nav.at(root.filtered.length, root.selectedIndex)
+        })
       }
+    }
+    onExited: root.loading = false
+  }
+
+  // One run per verb, then report only on failure. No double execution.
+  Process {
+    id: runner
+    running: false
+    stdout: StdioCollector { id: runnerOut; waitForEnd: true }
+    onExited: (code, status) => {
+      const out = String(runnerOut.text || "").trim()
+      if (code !== 0) {
+        Quickshell.execDetached(["notify-send", "-u", "critical", "systemd: " + root._pendingLabel, out || "failed"])
+      }
+      root.refresh()
     }
   }
 
@@ -219,346 +239,334 @@ Scope {
     Variants {
       model: Quickshell.screens
 
-      PanelWindow {
+      Modal {
         required property var modelData
         screen: modelData
         visible: root.visible
-        color: "transparent"
-        exclusionMode: ExclusionMode.Ignore
-      WlrLayershell.namespace: "quickshell-systemd"
-      WlrLayershell.layer: WlrLayer.Overlay
-      WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
-      anchors { top: true; bottom: true; left: true; right: true }
+        namespace: "quickshell-systemd"
+        onDismissed: root.close()
 
-      MouseArea { anchors.fill: parent; onClicked: root.close() }
-      Rectangle { anchors.fill: parent; color: Theme.dim }
+        Rectangle {
+          id: container
+          // Width comes from the list layout, not the live height, so the
+          // panel does not jump sideways when it shrinks to the action list.
+          height: mainCol.implicitHeight + 32
+          width: Math.round(root.panelH * root.aspect)
+          anchors.centerIn: parent
+          radius: Theme.radiusLg
+          color: Theme.bg
+          border.color: Theme.border
+          border.width: 1
+          clip: true
+          focus: true
 
-      Rectangle {
-        id: container
-        height: mainCol.implicitHeight + 32
-        width: Math.round(height * root.aspect)
-        anchors.centerIn: parent
-        radius: Theme.radiusLg
-        color: Theme.bg
-        border.color: Theme.border
-        border.width: 1
-        clip: true
-        LayoutMirroring.enabled: false
-        focus: true
-
-        Keys.onPressed: event => {
-          const hasAlt = (event.modifiers & Qt.AltModifier) || event.key === Qt.Key_Alt
-          if (hasAlt) root._altHeld = true
-          if ((event.modifiers & Qt.AltModifier) && root.handleAltFilter(event.key)) { event.accepted = true; return }
-          const inSearch = searchField.activeFocus
-          if (event.key === Qt.Key_Escape) {
-            if (root._showActions) { root._showActions = false; root.query = ""; event.accepted = true }
-            else root.close()
-            event.accepted = true
-          } else if (event.key === Qt.Key_Slash && !inSearch && !(event.modifiers & Qt.AltModifier)) { searchField.forceActiveFocus(); event.accepted = true }
-          else if (event.key === Qt.Key_R && !inSearch && !(event.modifiers & Qt.AltModifier) && !(event.modifiers & Qt.ControlModifier)) { root.refresh(); event.accepted = true }
-          if (event.key === Qt.Key_Alt) root._altHeld = true
-        }
-        Keys.onReleased: event => {
-          if (event.key === Qt.Key_Alt) root._altHeld = false
-          else root._altHeld = Boolean(event.modifiers & Qt.AltModifier)
-        }
-        MouseArea { anchors.fill: parent; hoverEnabled: true; onPositionChanged: if (root._blockHover) root._blockHover = false; onClicked: {} }
-
-        ColumnLayout {
-          id: mainCol
-          anchors.fill: parent
-          anchors.margins: 16
-          spacing: 12
-
-          RowLayout {
-            Layout.fillWidth: true
-            spacing: 10
-            Rectangle { width: 32; height: 32; radius: 8; color: Theme.surface; border.color: Theme.border; border.width: 1
-              Text { anchors.centerIn: parent; text: " "; color: Theme.fg; font.family: Theme.nerdFont; font.pixelSize: 14 }
+          function handleKey(event) {
+            const alt = event.modifiers & Qt.AltModifier
+            hints.press(event)
+            if (event.key === Qt.Key_Escape) {
+              if (root._showActions) root.back()
+              else if (root.query.length > 0) { searchField.text = ""; root.query = "" }
+              else root.close()
+              return true
             }
-            ColumnLayout {
-              spacing: 2
-              Text { text: root._showActions && root._targetUnit ? "Action for " + root._targetUnit.name : "Systemd Units"; color: Theme.fg; font.family: Theme.monoFont; font.pixelSize: 14; font.bold: true }
-              Text { text: root._showActions ? root.filteredActions.length + " actions" : root.filtered.length + " units • " + root.allEntries.length + " total • " + root.sourceFilter + " • " + root.strategyFilter; color: Theme.fg; opacity: 0.55; font.family: Theme.monoFont; font.pixelSize: 11 }
+            if (!root._showActions && alt) {
+              for (let i = 0; i < root.views.length; i++) {
+                const v = root.views[i]
+                if (hints.matches(event, v.hint)) {
+                  root.setView(v.key)
+                  return true
+                }
+              }
             }
-            Item { Layout.fillWidth: true }
-            Rectangle { width: 28; height: 28; radius: 14; color: Theme.surface; border.color: Theme.border; border.width: 1
-              Text { anchors.centerIn: parent; text: ""; color: Theme.fg; opacity: 0.6; font.family: Theme.nerdFont; font.pixelSize: 11 }
-              MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.refresh() }
+
+            if (root._showActions) {
+              if (event.key === Qt.Key_Up) { root.move(-1, false); return true }
+              if (event.key === Qt.Key_Down) { root.move(1, false); return true }
+              if (event.key === Qt.Key_Backtab) { root.move(-1, true); return true }
+              if (event.key === Qt.Key_Tab) { root.move(1, true); return true }
+              if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { root.runAction(root.actionIndex); return true }
+              return false
             }
-            Rectangle { width: 28; height: 28; radius: 14; color: Theme.surface; border.color: Theme.border; border.width: 1
-              Text { anchors.centerIn: parent; text: ""; color: Theme.fg; opacity: 0.55; font.family: Theme.nerdFont; font.pixelSize: 11 }
-              MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.close() }
-            }
+
+            if (event.key === Qt.Key_Slash && !searchField.input.activeFocus) { searchField.forceActiveFocus(); return true }
+            if (event.key === Qt.Key_R && !alt && (event.modifiers & Qt.ControlModifier)) { root.refresh(); return true }
+            if (event.key === Qt.Key_Up) { root.move(-1, false); return true }
+            if (event.key === Qt.Key_Down) { root.move(1, false); return true }
+            if (event.key === Qt.Key_PageUp) { root.pageMove(-1); return true }
+            if (event.key === Qt.Key_PageDown) { root.pageMove(1); return true }
+            if (event.key === Qt.Key_Backtab) { root.move(-1, true); return true }
+            if (event.key === Qt.Key_Tab) { root.move(1, true); return true }
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { root.activate(); return true }
+            return false
           }
 
-          Rectangle {
-            Layout.fillWidth: true
-            height: 42
-            radius: Theme.radiusMd
-            color: Theme.surface
-            border.color: searchField.activeFocus ? Qt.alpha(Theme.fg, 0.40) : Theme.border
-            border.width: 1
-            RowLayout {
-              anchors.fill: parent
-              anchors.leftMargin: 12
-              anchors.rightMargin: 12
-              spacing: 8
-              Text { text: ""; color: Theme.fg; opacity: 0.55; font.family: Theme.nerdFont; font.pixelSize: 14 }
-              TextInput {
-                id: searchField
-                Layout.fillWidth: true
-                color: Theme.fg
+          Keys.onPressed: event => { event.accepted = container.handleKey(event) }
+          Keys.onReleased: event => hints.release(event)
+          MouseArea { anchors.fill: parent; onClicked: {} }
+
+          ColumnLayout {
+            id: mainCol
+            anchors.fill: parent
+            anchors.margins: 16
+            spacing: 12
+
+            ModalHeader {
+              icon: root._showActions ? "󰒲" : "󰒓"
+              title: root._showActions && root._target ? root._target.name : "Services"
+              subtitle: {
+                if (root._showActions) {
+                  const u = root._target
+                  if (!u) return ""
+                  const parts = [root.stateLabel(u), u.scope]
+                  if (u.file) parts.push(u.file === "enabled-runtime" ? "enabled" : u.file)
+                  return parts.join(" • ")
+                }
+                if (root.loading) return "loading…"
+                if (root.query.trim() !== "") return root.filtered.length + " matches in all units"
+                if (root.view === "Failed") return root.failedCount + " failed of " + root.allUnits.length + " units"
+                if (root.view === "All") return root.filtered.length + " units"
+                return root.filtered.length + " " + root.view.toLowerCase() + " units"
+              }
+              showRefresh: true
+              refreshIcon: "󰑐"
+              closeIcon: "󰅖"
+              onRefresh: root.refresh()
+              onClose: root.close()
+            }
+
+            SearchField {
+              id: searchField
+              visible: !root._showActions
+              icon: "󰍉"
+              clearIcon: "󰅖"
+              placeholder: "Search services…"
+              onEdited: text => root.query = text
+              onCleared: root.query = ""
+              onAccepted: root.activate()
+              onKeyPressed: event => { event.accepted = container.handleKey(event) }
+              onKeyReleased: event => hints.release(event)
+            }
+
+            Chips {
+              visible: !root._showActions
+              Layout.alignment: Qt.AlignHCenter
+              opacity: root.query.trim() === "" ? 1 : 0.45
+
+              items: root.views
+              current: root.view
+              hints: hints
+              badge: item => item.key === "Failed" && root.failedCount > 0 ? root.failedCount : ""
+              accent: item => item.key === "Failed" && root.failedCount > 0
+              onPicked: key => root.setView(key)
+            }
+
+            ListView {
+              id: listView
+              visible: !root._showActions
+              Layout.fillWidth: true
+              Layout.preferredHeight: root.listH
+              clip: true
+              boundsBehavior: Flickable.StopAtBounds
+              spacing: root._gap
+              model: root.filtered
+              currentIndex: root.selectedIndex
+              onCurrentIndexChanged: {
+                root.selectedIndex = currentIndex
+                Nav.snap(listView, currentIndex, 1, root.rowsVisible)
+              }
+              onCountChanged: Nav.snap(listView, currentIndex, 1, root.rowsVisible)
+
+              delegate: Rectangle {
+                id: del
+                required property var modelData
+                required property int index
+                width: listView.width
+                height: root._unitRowH
+                radius: Theme.radiusSm
+                color: root.selectedIndex === index ? Theme.surfaceHover : Theme.surface
+                border.color: root.selectedIndex === index ? Qt.alpha(Theme.fg, 0.33) : Theme.border
+                border.width: 1
+
+                RowLayout {
+                  anchors.fill: parent
+                  anchors.leftMargin: 12
+                  anchors.rightMargin: 12
+                  spacing: 10
+
+                  Rectangle {
+                    width: 8; height: 8; radius: 4
+                    color: root.stateColor(del.modelData)
+                    border.color: Qt.alpha(Theme.fg, 0.15); border.width: 1
+                    Layout.alignment: Qt.AlignVCenter
+                  }
+
+                  Text {
+                    text: del.modelData.scope === "user" ? "󰀄" : "󰒓"
+                    color: Theme.fg; opacity: 0.6
+                    font.family: Theme.nerdFont; font.pixelSize: 12
+                    Layout.alignment: Qt.AlignVCenter
+                  }
+
+                  ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 1
+                    Text {
+                      text: del.modelData.name
+                      color: Theme.fg
+                      font.family: Theme.monoFont
+                      font.pixelSize: 12
+                      font.bold: root.selectedIndex === index
+                      elide: Text.ElideRight
+                      Layout.fillWidth: true
+                      horizontalAlignment: Text.AlignLeft
+                      LayoutMirroring.enabled: false
+                    }
+                    Text {
+                      visible: del.modelData.desc !== ""
+                      text: del.modelData.desc
+                      color: Theme.fg; opacity: 0.45
+                      font.family: Theme.monoFont; font.pixelSize: 10
+                      elide: Text.ElideRight
+                      Layout.fillWidth: true
+                      horizontalAlignment: Text.AlignLeft
+                      LayoutMirroring.enabled: false
+                    }
+                  }
+
+                  Text {
+                    visible: root.view === "Failed" || root.view === "All"
+                    text: del.modelData.scope === "user" ? "user" : "system"
+                    color: Theme.fg
+                    opacity: del.modelData.scope === "user" ? 0.55 : 0.35
+                    font.family: Theme.monoFont; font.pixelSize: 9
+                  }
+
+                  Text {
+                    text: root.stateLabel(del.modelData)
+                    color: root.stateColor(del.modelData)
+                    font.family: Theme.monoFont; font.pixelSize: 10
+                    Layout.preferredWidth: 64
+                    horizontalAlignment: Text.AlignRight
+                  }
+                }
+
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: {
+                    if (root.selectedIndex === del.index) root.activate()
+                    else { root.selectedIndex = del.index; searchField.forceActiveFocus() }
+                  }
+                }
+              }
+
+              Text {
+                anchors.centerIn: parent
+                visible: root.filtered.length === 0
+                text: {
+                  if (root.loading) return ""
+                  if (root.allUnits.length === 0) return "No units found"
+                  if (root.view === "Failed") return "󰄬  No failed units"
+                  if (root.view === "Active" && root.query === "") return "󰄬  Nothing running"
+                  return "No matches"
+                }
+                color: root.view === "Failed" ? Theme.accent : Theme.fg
+                opacity: root.view === "Failed" ? 1 : 0.55
                 font.family: Theme.monoFont
-                font.pixelSize: 14
-                focus: true
-                activeFocusOnTab: false
-                onTextChanged: root.query = text
-                onAccepted: {
-                  if (root._showActions) {
-                    const acts = root.filteredActions
-                    if (root.actionIndex >= 0 && root.actionIndex < acts.length && root._targetUnit) root.executeAction(root._targetUnit, acts[root.actionIndex].key)
-                  } else root.activateAt(root.selectedIndex)
-                }
-                Keys.onPressed: event => {
-                  const hasAlt = (event.modifiers & Qt.AltModifier) || event.key === Qt.Key_Alt
-                  if (hasAlt) root._altHeld = true
-                  if ((event.modifiers & Qt.AltModifier) && root.handleAltFilter(event.key)) { event.accepted = true; return }
-                  if (event.key === Qt.Key_Escape) {
-                    if (root._showActions) { root._showActions = false; text = ""; root.query = ""; event.accepted = true }
-                    else if (text.length > 0) { text = ""; root.query = ""; event.accepted = true }
-                    else { root.close(); event.accepted = true }
-                  } else if (event.key === Qt.Key_Backtab) { root.move(-1); event.accepted = true }
-                  else if (event.key === Qt.Key_Tab) { if (event.modifiers & Qt.ShiftModifier) root.move(-1); else root.move(1); event.accepted = true }
-                  else if (event.key === Qt.Key_Up) { root.moveNoWrap(-1); event.accepted = true }
-                  else if (event.key === Qt.Key_Down) { root.moveNoWrap(1); event.accepted = true }
-                  else if (event.key === Qt.Key_PageUp) { root.pageMove(-1); event.accepted = true }
-                  else if (event.key === Qt.Key_PageDown) { root.pageMove(1); event.accepted = true }
-                  else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                    if (root._showActions) {
-                      const acts = root.filteredActions
-                      if (root.actionIndex >= 0 && root.actionIndex < acts.length && root._targetUnit) root.executeAction(root._targetUnit, acts[root.actionIndex].key)
-                    } else root.activateAt(root.selectedIndex)
-                    event.accepted = true
-                  }
-                  if (event.key === Qt.Key_Alt) root._altHeld = true
-                }
-                Keys.onReleased: event => {
-                  if (event.key === Qt.Key_Alt) root._altHeld = false
-                  else root._altHeld = Boolean(event.modifiers & Qt.AltModifier)
-                }
-                Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; visible: searchField.text === ""; text: root._showActions ? "Search action…" : "Search unit…"; color: Theme.fg; opacity: 0.45; font.family: Theme.monoFont; font.pixelSize: 14 }
-              }
-              Text { visible: searchField.text !== ""; text: ""; color: Theme.fg; opacity: 0.55; font.family: Theme.nerdFont; font.pixelSize: 12
-                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { searchField.text = ""; root.query = "" } }
-              }
-              Text { visible: searchField.text === "" && !root._showActions; text: "/"; color: Theme.fg; opacity: 0.35; font.family: Theme.monoFont; font.pixelSize: 11
-                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: searchField.forceActiveFocus() }
+                font.pixelSize: 13
               }
             }
-          }
 
-          Flickable {
-            visible: !root._showActions
-            Layout.fillWidth: true
-            Layout.preferredHeight: 32
-            contentWidth: filterRow.width
-            contentHeight: 32
-            clip: true
-            flickableDirection: Flickable.HorizontalFlick
-            boundsBehavior: Flickable.StopAtBounds
-            RowLayout {
-              id: filterRow
-              height: 32
-              spacing: 8
-              Repeater {
-                model: root.sourceFilters
-                Rectangle {
-                  required property var modelData
-                  height: 28
-                  width: chipLabel.width + 22
-                  radius: 14
-                  color: root.sourceFilter === modelData.key ? Theme.fg : Theme.surface
-                  border.color: root.sourceFilter === modelData.key ? Theme.fg : Theme.border
-                  border.width: 1
-                  Text {
-                    id: chipLabel
-                    anchors.centerIn: parent
-                    text: {
-                      if (!root._altHeld) return modelData.label
-                      if (modelData.key === "All") return "<u>A</u>ll"
-                      if (modelData.key === "User") return "<u>U</u>ser"
-                      if (modelData.key === "System") return "<u>S</u>ystem"
-                      return modelData.label
-                    }
-                    textFormat: root._altHeld ? Text.RichText : Text.PlainText
-                    color: root.sourceFilter === modelData.key ? Theme.bg : Theme.fg
-                    font.family: Theme.monoFont
-                    font.pixelSize: 11
-                    font.bold: root.sourceFilter === modelData.key
-                  }
-                  MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.sourceFilter = modelData.key }
-                }
+            ListView {
+              id: actionList
+              visible: root._showActions
+              Layout.fillWidth: true
+              Layout.preferredHeight: {
+                const n = Math.min(root.actions.length, root.rowsVisible)
+                return n <= 0 ? 0 : n * root._actionRowH + (n - 1) * root._gap
               }
-              Repeater {
-                model: root.strategyFilters
-                Rectangle {
-                  required property var modelData
-                  height: 28
-                  width: stratLabel.width + 22
-                  radius: 14
-                  color: root.strategyFilter === modelData.key ? Theme.accent : Theme.surface
-                  border.color: root.strategyFilter === modelData.key ? Theme.accent : Theme.border
-                  border.width: 1
-                  Text {
-                    id: stratLabel
-                    anchors.centerIn: parent
-                    text: {
-                      if (!root._altHeld) return modelData.label
-                      if (modelData.key === "Files") return "<u>F</u>iles"
-                      if (modelData.key === "Running") return "<u>R</u>unning"
-                      if (modelData.key === "Both") return "<u>B</u>oth"
-                      return modelData.label
-                    }
-                    textFormat: root._altHeld ? Text.RichText : Text.PlainText
-                    color: root.strategyFilter === modelData.key ? Theme.bg : Theme.fg
-                    font.family: Theme.monoFont
-                    font.pixelSize: 11
-                    font.bold: root.strategyFilter === modelData.key
-                  }
-                  MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.strategyFilter = modelData.key }
-                }
-              }
-              Item { Layout.preferredWidth: 8 }
-              Text { text: root.filtered.length + " / " + root.allEntries.length; color: Theme.fg; opacity: 0.45; font.family: Theme.monoFont; font.pixelSize: 11; Layout.alignment: Qt.AlignVCenter }
-            }
-          }
+              clip: true
+              boundsBehavior: Flickable.StopAtBounds
+              spacing: root._gap
+              model: root.actions
+              currentIndex: root.actionIndex
+              onCurrentIndexChanged: root.actionIndex = currentIndex
 
-          ListView {
-            id: listView
-            Layout.fillWidth: true
-            Layout.preferredHeight: root.listH
-            Layout.fillHeight: false
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            spacing: 6
-            model: root._showActions ? root.filteredActions : root.filtered
-            currentIndex: root._showActions ? root.actionIndex : root.selectedIndex
-            onCurrentIndexChanged: {
-              if (root._showActions) root.actionIndex = currentIndex
-              else root.selectedIndex = currentIndex
-              Nav.snap(listView, currentIndex, 1, root.rowsVisible)
-            }
-            delegate: Rectangle {
-              id: del
-              required property var modelData
-              required property int index
-              width: listView.width
-              height: root._showActions ? 38 : 44
-              radius: Theme.radiusSm
-              color: (root._showActions ? root.actionIndex : root.selectedIndex) === index ? Theme.surfaceHover : Theme.surface
-              border.color: (root._showActions ? root.actionIndex : root.selectedIndex) === index ? Qt.alpha(Theme.fg, 0.33) : Theme.border
-              border.width: 1
-              RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 12
-                anchors.rightMargin: 12
-                spacing: 10
-                Rectangle {
-                  visible: !root._showActions
-                  width: 8
-                  height: 8
-                  radius: 4
-                  color: root.statusColor(del.modelData.state)
-                  Layout.alignment: Qt.AlignVCenter
-                  border.color: Qt.alpha(Theme.fg, 0.15)
-                  border.width: 1
-                }
-                Text {
-                  text: root._showActions ? (del.modelData.icon ?? "󰒓") : ((del.modelData.scope ?? "") === "user" ? "" : "󰒓")
-                  color: Theme.fg
-                  opacity: 0.7
-                  font.family: Theme.nerdFont
-                  font.pixelSize: 12
-                  Layout.alignment: Qt.AlignVCenter
-                }
-                ColumnLayout {
-                  Layout.fillWidth: true
-                  spacing: 1
+              delegate: Rectangle {
+                id: act
+                required property var modelData
+                required property int index
+                width: actionList.width
+                height: root._actionRowH
+                radius: Theme.radiusSm
+                color: root.actionIndex === index ? Theme.surfaceHover : Theme.surface
+                border.color: root.actionIndex === index ? Qt.alpha(Theme.fg, 0.33) : Theme.border
+                border.width: 1
+
+                RowLayout {
+                  anchors.fill: parent
+                  anchors.leftMargin: 12
+                  anchors.rightMargin: 12
+                  spacing: 10
                   Text {
-                    text: root._showActions ? (del.modelData.label ?? "") : (del.modelData.name ?? "")
-                    color: Theme.fg
-                    font.family: Theme.monoFont
-                    font.pixelSize: 12
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignLeft
-                    LayoutMirroring.enabled: false
-                    font.bold: (root._showActions ? root.actionIndex : root.selectedIndex) === del.index
+                    text: act.modelData.icon
+                    color: Theme.fg; opacity: 0.75
+                    font.family: Theme.nerdFont; font.pixelSize: 12
                   }
                   Text {
-                    visible: !root._showActions
-                    text: (del.modelData.state ?? "") + " • " + (del.modelData.scope ?? "")
+                    text: act.modelData.label
                     color: Theme.fg
-                    opacity: 0.45
-                    font.family: Theme.monoFont
-                    font.pixelSize: 10
-                    elide: Text.ElideRight
+                    font.family: Theme.monoFont; font.pixelSize: 12
+                    font.bold: root.actionIndex === index
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignLeft
                     LayoutMirroring.enabled: false
                   }
+                  Text {
+                    visible: root._target && root._target.scope !== "user" && act.modelData.key !== "logs"
+                    text: "󰌾 auth"
+                    color: Theme.fg; opacity: 0.35
+                    font.family: Theme.nerdFont; font.pixelSize: 10
+                  }
                 }
-                Text {
-                  visible: !root._showActions
-                  text: (del.modelData.scope ?? "") === "user" ? "USER" : "SYSTEM"
-                  color: (del.modelData.scope ?? "") === "user" ? Theme.accent : Theme.fg
-                  opacity: (del.modelData.scope ?? "") === "user" ? 1 : 0.45
-                  font.family: Theme.monoFont
-                  font.pixelSize: 9
-                  font.bold: (del.modelData.scope ?? "") === "user"
-                }
-              }
-              MouseArea {
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                  if (root._showActions) {
-                    if (root.actionIndex === del.index) { if (root._targetUnit) root.executeAction(root._targetUnit, del.modelData.key) }
-                    else root.actionIndex = del.index
-                  } else {
-                    if (root.selectedIndex === del.index) root.activateAt(del.index)
-                    else root.selectedIndex = del.index
+
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: {
+                    if (root.actionIndex === act.index) root.runAction(act.index)
+                    else root.actionIndex = act.index
                   }
                 }
               }
             }
-            Text {
-              anchors.centerIn: parent
-              visible: (root._showActions ? root.filteredActions.length : root.filtered.length) === 0
-              text: root.allEntries.length === 0 ? "No units found" : "No matches"
-              color: Theme.fg
-              opacity: 0.55
-              font.family: Theme.monoFont
-              font.pixelSize: 13
+
+            KeyHints {
+              items: [
+                { text: root._showActions ? "↵ run" : "↵ actions" },
+                "|",
+                { text: root._showActions ? "Esc back" : "Esc close" },
+                "|",
+                { text: "Alt+letter tab", visible: !root._showActions },
+                { text: "|", visible: !root._showActions },
+                { text: "Ctrl+R reload", visible: !root._showActions }
+              ]
             }
           }
 
-          RowLayout {
-            Layout.alignment: Qt.AlignHCenter
-            spacing: 10
-            Text { text: "↵ actions"; color: Theme.fg; opacity: 0.85; font.family: Theme.monoFont; font.pixelSize: 10; font.bold: true }
-            Rectangle { width: 1; height: 10; color: Theme.border; opacity: 0.6 }
-            Text { text: "Esc close"; color: Theme.fg; opacity: 0.85; font.family: Theme.monoFont; font.pixelSize: 10; font.bold: true }
-            Rectangle { width: 1; height: 10; color: Theme.border; opacity: 0.6 }
-            Text { text: "Alt+key filter"; color: Theme.fg; opacity: 0.85; font.family: Theme.monoFont; font.pixelSize: 10; font.bold: true }
+          Component.onCompleted: if (root.visible) searchField.forceActiveFocus()
+
+          Connections {
+            target: root
+            function onVisibleChanged() {
+              if (root.visible) searchField.forceActiveFocus()
+            }
+            function on_ShowActionsChanged() {
+              if (root._showActions) container.forceActiveFocus()
+              else searchField.forceActiveFocus()
+            }
           }
         }
-        Component.onCompleted: if (root.visible) searchField.forceActiveFocus()
-        Connections { target: root; function onVisibleChanged() { if (root.visible) { searchField.text = ""; root.query = ""; searchField.forceActiveFocus(); container.forceActiveFocus(); searchField.forceActiveFocus() } } }
-      }
       }
     }
   }
@@ -569,5 +577,5 @@ Scope {
     function open(): string { root.open(); return "ok" }
     function close(): string { root.close(); return "ok" }
   }
-  GlobalShortcut { name: "systemdToggle"; description: "Toggle systemd manager"; onPressed: root.toggle() }
+  GlobalShortcut { name: "systemdToggle"; description: "Toggle systemd units"; onPressed: root.toggle() }
 }

@@ -3,7 +3,6 @@ import QtQuick
 import QtQuick.Layouts
 
 import Quickshell
-import Quickshell.Wayland
 
 import "."
 import "../common"
@@ -21,8 +20,6 @@ Scope {
   property string query: ""
   property string selectedCategory: "All"
   property int selectedIndex: 0
-  property bool _blockHover: false
-  property bool _altHeld: false
   // The panel is built on first open and then kept alive, so reopening never
   // rebuilds the grid and cannot flash page 0 before jumping.
   property bool _built: false
@@ -58,70 +55,49 @@ Scope {
   readonly property int framesRevision: WallpaperFrames.revision + (WallpaperFrames.indexed ? 1 : 0)
   readonly property int thumbsRevision: WallpaperThumbs.revision
 
-  readonly property var categories: [
-    { key: "All",                label: "All" },
-    { key: "Root",               label: "Root" },
-    { key: "Arch",               label: "Arch" },
-    { key: "Arabic_Calligraphy", label: "Arabic" },
-    { key: "Catppuccin",         label: "Catppuccin" }
-  ]
-
-  readonly property var categoryAccelerators: {
+  // Categories carry their own Alt accelerator: the first character of the
+  // label that no earlier category claimed, skipping separators. Computing it
+  // here keeps the chips dumb and makes Alt+letter unique across the row.
+  readonly property var categories: {
+    const base = [
+      { key: "All",                label: "All" },
+      { key: "Root",               label: "Root" },
+      { key: "Arch",               label: "Arch" },
+      { key: "Arabic_Calligraphy", label: "Arabic" },
+      { key: "Catppuccin",         label: "Catppuccin" }
+    ]
     const used = {}
-    const out = {}
-    for (let i = 0; i < categories.length; i++) {
-      const cat = categories[i]
-      const label = cat.label || ""
-      const low = label.toLowerCase()
-      let found = -1
+    const out = []
+    for (let i = 0; i < base.length; i++) {
+      const label = base[i].label || ""
+      let at = -1
       for (let j = 0; j < label.length; j++) {
-        const c = low[j]
+        const c = label[j].toLowerCase()
         if (c === " " || c === "_" || c === "-" || c === "/")
           continue
         if (!/[a-z0-9]/.test(c))
           continue
         if (!used[c]) {
-          found = j
+          at = j
           used[c] = true
           break
         }
       }
-      out[cat.key] = found
+      out.push({ key: base[i].key, label: base[i].label, at: at,
+                 hint: at >= 0 ? label[at] : "" })
     }
     return out
   }
 
-  function _markKeyboard() { _blockHover = true }
+  Hints { id: hints }
+  property alias altHeld: hints.held
 
-  function categoryHint(label, key) {
-    if (!_altHeld)
-      return label
-    const ai = categoryAccelerators[key]
-    if (ai === undefined || ai < 0 || ai >= label.length)
-      return label
-    return label.slice(0, ai) + "<u>" + label[ai] + "</u>" + label.slice(ai + 1)
-  }
-
-  function handleAltCategory(keyCode) {
-    let ch = ""
-    if (keyCode >= Qt.Key_A && keyCode <= Qt.Key_Z)
-      ch = String.fromCharCode(keyCode).toLowerCase()
-    else if (keyCode >= Qt.Key_0 && keyCode <= Qt.Key_9)
-      ch = String.fromCharCode(keyCode)
-    else
+  function handleAltCategory(event) {
+    const cat = hints.find(event, categories)
+    if (!cat)
       return false
-    for (let i = 0; i < categories.length; i++) {
-      const cat = categories[i]
-      const ai = categoryAccelerators[cat.key]
-      if (ai === undefined || ai < 0)
-        continue
-      const label = cat.label || ""
-      if (ai < label.length && label[ai].toLowerCase() === ch) {
-        selectedCategory = cat.key
-        return true
-      }
-    }
-    return false
+    selectedCategory = cat.key
+    return true
   }
 
   readonly property var filtered: {
@@ -147,14 +123,13 @@ Scope {
 
   function toggle() { visible ? close() : open() }
   function open() {
-    _altHeld = false
+    hints.reset()
     query = ""
     selectedCategory = "All"
     selectedIndex = 0
     // Resolve the cursor and build the panel before it is mapped; the grid is
     // therefore already on the right page for its first painted frame.
     _syncSelection()
-    _blockHover = true
     _built = true
     visible = true
     WallpaperLibrary.reload()
@@ -163,7 +138,7 @@ Scope {
 
   function close() {
     visible = false
-    _altHeld = false
+    hints.reset()
     query = ""
     selectedCategory = "All"
     selectedIndex = 0
@@ -248,19 +223,16 @@ Scope {
   }
 
   function move(delta) {
-    _markKeyboard()
     selectedIndex = Nav.wrap(filtered.length, selectedIndex, delta)
   }
 
   // Left/right stay on the current row; the live list is one column wide, so
   // there they do nothing.
   function moveInRow(delta) {
-    _markKeyboard()
     selectedIndex = Nav.row(filtered.length, selectedIndex, columns, delta)
   }
 
   function moveInColumn(delta) {
-    _markKeyboard()
     selectedIndex = Nav.column(filtered.length, selectedIndex, columns, delta)
   }
 
@@ -274,12 +246,11 @@ Scope {
   }
 
   function pageMove(dir) {
-    _markKeyboard()
     selectedIndex = Nav.page(filtered.length, selectedIndex, columns, pageRows(), dir)
   }
 
-  function goHome() { _markKeyboard(); selectedIndex = Nav.first(filtered.length) }
-  function goEnd() { _markKeyboard(); selectedIndex = Nav.last(filtered.length) }
+  function goHome() { selectedIndex = Nav.first(filtered.length) }
+  function goEnd() { selectedIndex = Nav.last(filtered.length) }
 
   onQueryChanged: selectedIndex = 0
   onSelectedCategoryChanged: selectedIndex = 0
@@ -307,19 +278,12 @@ Scope {
     Variants {
       model: Quickshell.screens
 
-      PanelWindow {
+      Modal {
         required property var modelData
         screen: modelData
         visible: root.visible
-        color: "transparent"
-        exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.layer: WlrLayer.Overlay
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
-        WlrLayershell.namespace: root.liveMode ? "quickshell-livewall" : "quickshell-wallpaper"
-        anchors { top: true; bottom: true; left: true; right: true }
-
-        MouseArea { anchors.fill: parent; onClicked: root.close() }
-        Rectangle { anchors.fill: parent; color: Theme.dim }
+        namespace: root.liveMode ? "quickshell-livewall" : "quickshell-wallpaper"
+        onDismissed: root.close()
 
         Rectangle {
           id: container
@@ -338,14 +302,12 @@ Scope {
           focus: true
 
           Keys.onPressed: event => {
-            const hasAlt = (event.modifiers & Qt.AltModifier) || event.key === Qt.Key_Alt
-            if (hasAlt)
-              root._altHeld = true
-            if ((event.modifiers & Qt.AltModifier) && root.handleAltCategory(event.key)) {
+            hints.press(event)
+            if ((event.modifiers & Qt.AltModifier) && root.handleAltCategory(event)) {
               event.accepted = true
               return
             }
-            const inSearch = searchField.activeFocus
+            const inSearch = searchField.input.activeFocus
             if (event.key === Qt.Key_Escape) { root.close(); event.accepted = true }
             else if (event.key === Qt.Key_Slash && !inSearch && !(event.modifiers & Qt.AltModifier)) {
               searchField.forceActiveFocus(); event.accepted = true
@@ -354,17 +316,9 @@ Scope {
               WallpaperLibrary.reload(); event.accepted = true
             }
           }
-          Keys.onReleased: event => {
-            if (event.key === Qt.Key_Alt) root._altHeld = false
-            else root._altHeld = Boolean(event.modifiers & Qt.AltModifier)
-          }
+          Keys.onReleased: event => hints.release(event)
 
-          MouseArea {
-            anchors.fill: parent
-            hoverEnabled: true
-            onPositionChanged: if (root._blockHover) root._blockHover = false
-            onClicked: {}
-          }
+          MouseArea { anchors.fill: parent; onClicked: {} }
 
           ColumnLayout {
             id: content
@@ -372,39 +326,21 @@ Scope {
             anchors.margins: 16
             spacing: 12
 
-            RowLayout {
-              Layout.fillWidth: true
-              Layout.preferredHeight: 32
-              spacing: 10
-
-              Rectangle {
-                width: 32; height: 32; radius: 8
-                color: Theme.surface; border.color: Theme.border; border.width: 1
-                Text {
-                  anchors.centerIn: parent
-                  text: root.liveMode ? "\uf03d" : "\uf03e"
-                  color: Theme.fg; font.family: Theme.nerdFont; font.pixelSize: 14
-                }
-              }
-
-              ColumnLayout {
-                spacing: 2
-                Text {
-                  text: root.liveMode ? "Live Wallpaper" : "Wallpaper"
-                  color: Theme.fg; font.family: Theme.monoFont; font.pixelSize: 14; font.bold: true
-                }
-                Text {
-                  text: root.filtered.length + (root.liveMode ? " videos" : " wallpapers")
+            ModalHeader {
+              icon: root.liveMode ? "\uf03d" : "\uf03e"
+              title: root.liveMode ? "Live Wallpaper" : "Wallpaper"
+              subtitle: root.filtered.length + (root.liveMode ? " videos" : " wallpapers")
                         + (!root.liveMode && root.selectedCategory !== "All" ? " · " + root.selectedCategory : "")
-                  color: Theme.fg; opacity: 0.55; font.family: Theme.monoFont; font.pixelSize: 11
-                }
-              }
-
-              Item { Layout.fillWidth: true }
+              showRefresh: true
+              trailingVisible: root.liveMode
+              onRefresh: WallpaperLibrary.reload()
+              onClose: root.close()
 
               Rectangle {
                 visible: root.liveMode
-                width: 90; height: 28; radius: 14
+                implicitWidth: 90
+                implicitHeight: 28
+                radius: 14
                 color: WallpaperState.isLiveActive ? Theme.accent : Theme.surface
                 border.color: WallpaperState.isLiveActive ? Theme.accent : Theme.border; border.width: 1
                 RowLayout {
@@ -424,97 +360,51 @@ Scope {
                   onClicked: root.toggleModeRequested()
                 }
               }
-
-              Rectangle {
-                width: 28; height: 28; radius: 14
-                color: Theme.surface; border.color: Theme.border; border.width: 1
-                Text {
-                  anchors.centerIn: parent; text: "\uf021"; color: Theme.fg; opacity: 0.6
-                  font.family: Theme.nerdFont; font.pixelSize: 11
-                }
-                MouseArea {
-                  anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                  onClicked: WallpaperLibrary.reload()
-                }
-              }
-
-              Rectangle {
-                width: 28; height: 28; radius: 14
-                color: Theme.surface; border.color: Theme.border; border.width: 1
-                Text {
-                  anchors.centerIn: parent; text: "\uf00d"; color: Theme.fg; opacity: 0.55
-                  font.family: Theme.nerdFont; font.pixelSize: 11
-                }
-                MouseArea {
-                  anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                  onClicked: root.close()
-                }
-              }
             }
 
-            Rectangle {
-              Layout.fillWidth: true; height: 42; radius: Theme.radiusMd
-              color: Theme.surface
-              border.color: searchField.activeFocus ? Qt.alpha(Theme.fg, 0.40) : Theme.border
-              border.width: 1
-
-              RowLayout {
-                anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
-                Text {
-                  text: "\uf002"; color: Theme.fg; opacity: 0.55
-                  font.family: Theme.nerdFont; font.pixelSize: 14
+            SearchField {
+              id: searchField
+              icon: "\uf002"
+              placeholder: root.liveMode ? "Search live…" : "Search wallpapers…"
+              onEdited: text => root.query = text
+              onCleared: root.query = ""
+              onAccepted: root.activateAt(root.selectedIndex)
+              onKeyPressed: event => {
+                hints.press(event)
+                if ((event.modifiers & Qt.AltModifier) && root.handleAltCategory(event)) {
+                  event.accepted = true
+                  return
                 }
-                TextInput {
-                  id: searchField
-                  Layout.fillWidth: true
-                  color: Theme.fg; font.family: Theme.monoFont; font.pixelSize: 14
-                  focus: true; activeFocusOnTab: false
-                  onTextChanged: root.query = text
-                  onAccepted: root.activateAt(root.selectedIndex)
-                  Keys.onPressed: event => {
-                    const hasAlt = (event.modifiers & Qt.AltModifier) || event.key === Qt.Key_Alt
-                    if (hasAlt)
-                      root._altHeld = true
-                    if ((event.modifiers & Qt.AltModifier) && root.handleAltCategory(event.key)) {
-                      event.accepted = true
-                      return
-                    }
-                    if (event.key === Qt.Key_Escape) { root.close(); event.accepted = true }
-                    else if (event.key === Qt.Key_Backtab) { root.move(-1); event.accepted = true }
-                    else if (event.key === Qt.Key_Tab) {
-                      if (event.modifiers & Qt.ShiftModifier) root.move(-1)
-                      else root.move(1)
-                      event.accepted = true
-                    } else if (event.key === Qt.Key_Down) { root.moveInColumn(1); event.accepted = true }
-                    else if (event.key === Qt.Key_Up) { root.moveInColumn(-1); event.accepted = true }
-                    else if (!root.liveMode && event.key === Qt.Key_Right) { root.moveInRow(1); event.accepted = true }
-                    else if (!root.liveMode && event.key === Qt.Key_Left) { root.moveInRow(-1); event.accepted = true }
-                    else if (event.key === Qt.Key_Home) { root.goHome(); event.accepted = true }
-                    else if (event.key === Qt.Key_End) { root.goEnd(); event.accepted = true }
-                    else if (event.key === Qt.Key_PageUp) { root.pageMove(-1); event.accepted = true }
-                    else if (event.key === Qt.Key_PageDown) { root.pageMove(1); event.accepted = true }
-                    else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                      root.activateAt(root.selectedIndex); event.accepted = true
-                    }
-                  }
-                  Keys.onReleased: event => {
-                    if (event.key === Qt.Key_Alt) root._altHeld = false
-                    else root._altHeld = Boolean(event.modifiers & Qt.AltModifier)
-                  }
-                  Text {
-                    anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
-                    text: root.liveMode ? "Search live…" : "Search wallpapers…"
-                    color: Theme.fg; opacity: 0.45; font.family: Theme.monoFont; font.pixelSize: 14
-                    visible: searchField.text === ""
-                  }
+                const inSearch = searchField.input.activeFocus
+                if (event.key === Qt.Key_Escape) { root.close(); event.accepted = true }
+                else if (event.key === Qt.Key_Slash && !inSearch && !(event.modifiers & Qt.AltModifier)) {
+                  searchField.forceActiveFocus(); event.accepted = true
+                } else if (event.key === Qt.Key_R && !inSearch && !(event.modifiers & Qt.AltModifier)
+                           && !(event.modifiers & Qt.ControlModifier)) {
+                  WallpaperLibrary.reload(); event.accepted = true
                 }
-                Text {
-                  visible: searchField.text !== ""; text: "\uf00d"; color: Theme.fg; opacity: 0.55
-                  font.family: Theme.nerdFont; font.pixelSize: 12
-                  MouseArea {
-                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                    onClicked: { searchField.text = ""; root.query = "" }
-                  }
+                else if (event.key === Qt.Key_Backtab) { root.move(-1); event.accepted = true }
+                else if (event.key === Qt.Key_Tab) {
+                  if (event.modifiers & Qt.ShiftModifier) root.move(-1)
+                  else root.move(1)
+                  event.accepted = true
+                } else if (event.key === Qt.Key_Down) { root.moveInColumn(1); event.accepted = true }
+                else if (event.key === Qt.Key_Up) { root.moveInColumn(-1); event.accepted = true }
+                else if (!root.liveMode && event.key === Qt.Key_Right) { root.moveInRow(1); event.accepted = true }
+                else if (!root.liveMode && event.key === Qt.Key_Left) { root.moveInRow(-1); event.accepted = true }
+                else if (event.key === Qt.Key_Home) { root.goHome(); event.accepted = true }
+                else if (event.key === Qt.Key_End) { root.goEnd(); event.accepted = true }
+                else if (event.key === Qt.Key_PageUp) { root.pageMove(-1); event.accepted = true }
+                else if (event.key === Qt.Key_PageDown) { root.pageMove(1); event.accepted = true }
+                else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                  root.activateAt(root.selectedIndex); event.accepted = true
+                }
+              }
+              onKeyReleased: event => hints.release(event)
+              Connections {
+                target: root
+                function onQueryChanged() {
+                  if (searchField.text !== root.query) searchField.text = root.query
                 }
               }
             }
@@ -532,79 +422,21 @@ Scope {
                 id: catRow
                 height: 32; spacing: 8
                 x: Math.max(0, (catFlick.width - width) / 2)
-                Repeater {
-                  model: root.categories
-                  Rectangle {
-                    required property var modelData
-                    height: 28; width: catLabel.width + 22; radius: 14
-                    color: root.selectedCategory === modelData.key ? Theme.fg : Theme.surface
-                    border.color: root.selectedCategory === modelData.key ? Theme.fg : Theme.border
-                    border.width: 1
-                    Text {
-                      id: catLabel
-                      anchors.centerIn: parent
-                      text: root.categoryHint(modelData.label, modelData.key)
-                      textFormat: root._altHeld ? Text.RichText : Text.PlainText
-                      color: root.selectedCategory === modelData.key ? Theme.bg : Theme.fg
-                      font.family: Theme.monoFont; font.pixelSize: 11
-                      font.bold: root.selectedCategory === modelData.key
-                    }
-                    MouseArea {
-                      anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                      onClicked: root.selectedCategory = modelData.key
-                    }
-                  }
+                Chips {
+                  height: 32
+                  items: root.categories
+                  current: root.selectedCategory
+                  hints: hints
+                  onPicked: key => root.selectedCategory = key
                 }
               }
             }
 
-            Item {
-              id: sepContainer
+            ScrollHandle {
               Layout.fillWidth: true
-              Layout.preferredHeight: 6
-              Rectangle {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                height: 1
-                color: Theme.border
-                opacity: 0.6
-              }
-              Rectangle {
-                id: sepThumb
-                height: 3
-                radius: 1.5
-                width: Math.max(32, sepContainer.width * (grid ? grid.visibleArea.heightRatio : 0))
-                y: (sepContainer.height - height) / 2
-                x: {
-                  if (!grid || grid.contentHeight <= grid.height) return 0
-                  const maxY = grid.contentHeight - grid.height
-                  return (grid.contentY / Math.max(1, maxY)) * (sepContainer.width - width)
-                }
-                color: sepMouse.containsMouse || sepMouse.drag.active ? Theme.fg : Qt.alpha(Theme.fg, 0.55)
-                visible: grid && grid.contentHeight > grid.height
-              }
-              MouseArea {
-                id: sepMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                drag.target: sepThumb
-                drag.axis: Drag.XAxis
-                drag.minimumX: 0
-                drag.maximumX: sepContainer.width - sepThumb.width
-                onPositionChanged: if (drag.active) {
-                  const ratio = sepThumb.x / Math.max(1, sepContainer.width - sepThumb.width)
-                  if (grid) grid.contentY = ratio * (grid.contentHeight - grid.height)
-                }
-                onPressed: mouse => {
-                  if (mouse.x < sepThumb.x || mouse.x > sepThumb.x + sepThumb.width) {
-                    const ratio = (mouse.x - sepThumb.width / 2) / Math.max(1, sepContainer.width - sepThumb.width)
-                    const clamped = Math.max(0, Math.min(1, ratio))
-                    if (grid) grid.contentY = clamped * (grid.contentHeight - grid.height)
-                  }
-                }
-                onWheel: wheel => wheel.accepted = false
-              }
+              implicitHeight: 6
+              target: grid
+              minThumb: 32
             }
 
             Item {
@@ -866,20 +698,12 @@ Scope {
               }
             }
 
-            RowLayout {
-              Layout.alignment: Qt.AlignHCenter
-              spacing: 10
-              Text {
-                text: "↵ " + (root.liveMode ? "Set active" : "Set wallpaper")
-                color: Theme.fg; opacity: 0.85
-                font.family: Theme.monoFont; font.pixelSize: 10; font.bold: true
-              }
-              Rectangle { width: 1; height: 10; color: Theme.border; opacity: 0.6 }
-              Text {
-                text: "Esc Close"
-                color: Theme.fg; opacity: 0.85
-                font.family: Theme.monoFont; font.pixelSize: 10; font.bold: true
-              }
+            KeyHints {
+              items: [
+                { text: "↵ " + (root.liveMode ? "Set active" : "Set wallpaper") },
+                "|",
+                { text: "Esc Close" }
+              ]
             }
           }
 

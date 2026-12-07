@@ -2,34 +2,17 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 
-import Quickshell
-import Quickshell.Wayland
-
 import "../../common"
 
-PanelWindow {
+Modal {
   required property var modelData
   required property var qmenuRoot
   screen: modelData
   visible: qmenuRoot.visible
-  color: "transparent"
-  exclusionMode: ExclusionMode.Ignore
-  WlrLayershell.layer: WlrLayer.Overlay
-  WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
-  WlrLayershell.namespace: "quickshell-qmenu"
-  anchors { top: true; bottom: true; left: true; right: true }
+  namespace: "quickshell-qmenu"
+  onDismissed: qmenuRoot.close()
 
-  readonly property bool inputOnly: qmenuRoot.items.length === 0
-
-  function acceptCurrent() {
-    if (qmenuRoot.filtered.length > 0)
-      qmenuRoot.activateAt(qmenuRoot.selectedIndex)
-    else if (qmenuRoot.query.trim().length > 0)
-      qmenuRoot.submitFreeText()
-  }
-
-  MouseArea { anchors.fill: parent; onClicked: qmenuRoot.close() }
-  Rectangle { anchors.fill: parent; color: Theme.dim }
+  readonly property bool inputOnly: qmenuRoot.normalized.length === 0
 
   Rectangle {
     width: parent.width
@@ -70,20 +53,10 @@ PanelWindow {
             activeFocusOnTab: false
             verticalAlignment: TextInput.AlignVCenter
             onTextChanged: qmenuRoot.query = text
-            onAccepted: acceptCurrent()
-            Keys.onPressed: event => {
-              if (event.key === Qt.Key_Escape) { qmenuRoot.cancelled(); qmenuRoot.close(); event.accepted = true }
-              else if (event.key === Qt.Key_Backtab) { qmenuRoot.move(-1); event.accepted = true }
-              else if (event.key === Qt.Key_Tab) { if (event.modifiers & Qt.ShiftModifier) qmenuRoot.move(-1); else qmenuRoot.move(1); event.accepted = true }
-              // No list, no navigation: an input-only menu (Translate) leaves the
-              // arrows to the text caret instead of swallowing them.
-              else if (event.key === Qt.Key_Right && !inputOnly) { qmenuRoot.moveNoWrap(1); event.accepted = true }
-              else if (event.key === Qt.Key_Left && !inputOnly) { qmenuRoot.moveNoWrap(-1); event.accepted = true }
-              else if (event.key === Qt.Key_Down && !inputOnly) { qmenuRoot.moveNoWrap(1); event.accepted = true }
-              else if (event.key === Qt.Key_Up && !inputOnly) { qmenuRoot.moveNoWrap(-1); event.accepted = true }
-              else if (event.key === Qt.Key_PageUp && !inputOnly) { qmenuRoot.pageMove(-1); event.accepted = true }
-              else if (event.key === Qt.Key_PageDown && !inputOnly) { qmenuRoot.pageMove(1); event.accepted = true }
-            }
+            onAccepted: qmenuRoot.acceptCurrent()
+            // No list, no navigation: an input-only menu (Translate) leaves the
+            // arrows to the text caret instead of swallowing them.
+            Keys.onPressed: event => { if (qmenuRoot.handleKey(event, true, inputOnly)) event.accepted = true }
             Text {
               anchors.left: parent.left
               anchors.verticalCenter: parent.verticalCenter
@@ -136,7 +109,7 @@ PanelWindow {
             onClicked: mouse => {
               if (mouse.button === Qt.LeftButton) {
                 if (qmenuRoot.selectedIndex === del.index)
-                  acceptCurrent()
+                  qmenuRoot.acceptCurrent()
                 else
                   qmenuRoot.selectedIndex = del.index
               }
@@ -149,9 +122,7 @@ PanelWindow {
     Component.onCompleted: if (qmenuRoot.visible) entry.forceActiveFocus()
     Connections {
       target: qmenuRoot
-      function onVisibleChanged() {
-        if (qmenuRoot.visible) { entry.text = ""; qmenuRoot.query = ""; entry.forceActiveFocus() }
-      }
+      function onVisibleChanged() { if (qmenuRoot.visible) entry.forceActiveFocus() }
     }
   }
 }

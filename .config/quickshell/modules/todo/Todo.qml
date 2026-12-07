@@ -5,7 +5,6 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
-import Quickshell.Wayland
 
 import "../common"
 
@@ -13,29 +12,28 @@ import "../common"
 Scope {
   id: root
   property bool visible: false
-  property bool _loading: false
-  property bool _everLoaded: false
-  function toggle() { visible ? close() : open() }
-  function open() { visible = true; query = ""; selectedIndex = 0; clearHold(); resetEditState(); refresh() }
-  function close() { visible = false; query = ""; selectedIndex = 0; clearHold(); resetEditState() }
-
   property string query: ""
   property int selectedIndex: 0
   property var allEntries: []
-  property int _pendingSel: -1
-  property int _wantCy: -1
-  property int _editFilteredIdx: -1
-  property bool _editIsNew: false
-  property string _editDraft: ""
-  property var _editRef: null
-  function resetEditState() { _editFilteredIdx = -1; _editIsNew = false; _editDraft = ""; _editRef = null }
 
-  readonly property int drawerHeight: 470
+  // Inline edit state. Entries are replaced, never mutated, so the object
+  // reference is a stable identity across model swaps and filtering.
+  property var _editEntry: null
+  property string _editDraft: ""
+  property bool _editIsNew: false
+
+  readonly property string storagePath: decodeURIComponent(
+    String(Qt.resolvedUrl("todolist.txt")).replace(/^file:\/\//, ""))
+
   readonly property int rowHeight: 42
   readonly property int visibleRows: 8
   readonly property int listSpacing: 2
   readonly property int listMargins: 2
+  readonly property int headerHeight: rowHeight
+  readonly property int footerHeight: 28
+  readonly property int pad: 8
   readonly property int contentHeight: visibleRows * rowHeight + (visibleRows - 1) * listSpacing + listMargins * 2
+  readonly property int drawerHeight: headerHeight + contentHeight + footerHeight + pad * 3
 
   readonly property int pendingCount: {
     let n = 0
@@ -43,14 +41,18 @@ Scope {
     return n
   }
 
+  // Empty rows are always listed so a freshly added task can be typed into.
+  // Tokenized here rather than through Nav.matches: the query is split once
+  // and this runs over the whole list on every keystroke.
   readonly property var filtered: {
-    const toks = query.toLowerCase().trim().split(/\s+/).filter(t => t.length > 0)
-    let out = []
+    const q = query.trim().toLowerCase()
+    if (q === "") return allEntries
+    const toks = q.split(/\s+/)
+    const out = []
     for (let i = 0; i < allEntries.length; i++) {
       const e = allEntries[i]
-      const text = e.text || ""
-      if (text === "" || toks.length === 0) { out.push(e); continue }
-      const hay = text.toLowerCase()
+      if (e.text === "") { out.push(e); continue }
+      const hay = e.text.toLowerCase()
       let ok = true
       for (let t = 0; t < toks.length; t++) if (!hay.includes(toks[t])) { ok = false; break }
       if (ok) out.push(e)
@@ -58,260 +60,226 @@ Scope {
     return out
   }
 
-  onQueryChanged: { clearHold(); settleEdit(); selectedIndex = 0 }
-  onVisibleChanged: {
-    if (visible) { query = ""; selectedIndex = 0; clearHold(); resetEditState(); refresh() }
-    else { query = ""; selectedIndex = 0; clearHold(); resetEditState() }
+  function toggle() { visible ? close() : open() }
+  function open() {
+    if (visible) return
+    query = ""
+    selectedIndex = 0
+    visible = true
+  }
+  function close() {
+    if (!visible) return
+    settleEdit()
+    query = ""
+    selectedIndex = 0
+    visible = false
   }
 
-  function shellEscape(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'" }
+  onQueryChanged: selectedIndex = 0
+
   function notify(msg, body) {
-    Quickshell.execDetached(["sh", "-c", "notify-send -t 2000 -a 'Todo' " + shellEscape(msg) + " " + shellEscape(body || "")])
+    Quickshell.execDetached(["notify-send", "-t", "2000", "-a", "Todo", msg, body || ""])
   }
   function sanitize(s) { return String(s == null ? "" : s).replace(/[\t\r\n]+/g, " ") }
 
-  readonly property string todoFilePy: "os.path.join(os.environ.get('XDG_CONFIG_HOME') or os.path.join(os.path.expanduser('~'),'.config'),'quickshell/modules/todo/todolist.txt')"
-
-  function refresh() {
-    if (loadProc.running) return
-    _loading = true
-    loadProc.running = true
+  // ── Storage ──────────────────────────────────────────────────────────
+  function parse(raw) {
+    const lines = String(raw || "").split("\n")
+    const out = []
+    for (let i = 0; i < lines.length; i++) {
+      let line = lines[i]
+      if (line.endsWith("\r")) line = line.slice(0, -1)
+      if (line === "") continue
+      if ((line[0] === "0" || line[0] === "1") && line[1] === "\t") {
+        const t = line.slice(2).trim()
+        if (t !== "") out.push({ done: line[0] === "1", text: t })
+      } else if (line.trim() !== "") {
+        out.push({ done: false, text: line.trim() })
+      }
+    }
+    return out
   }
 
-  function save() {
+  function serialize() {
     const lines = []
     for (let i = 0; i < allEntries.length; i++) {
       const t = sanitize(allEntries[i].text).trim()
-      if (t === "") continue
-      lines.push((allEntries[i].done ? "1" : "0") + "\t" + t)
+      if (t !== "") lines.push((allEntries[i].done ? "1" : "0") + "\t" + t)
     }
-    saveProc.command = ["python3", "-c", "import os,sys\np=" + todoFilePy + "\nos.makedirs(os.path.dirname(p),exist_ok=True)\ndata=sys.argv[1] if len(sys.argv)>1 else ''\nopen(p,'w').write(data+('\\n' if data else ''))\n", lines.join("\n")]
-    saveProc.running = true
+    return lines.length ? lines.join("\n") + "\n" : ""
   }
 
-  Process {
-    id: loadProc
-    running: false
-    command: ["python3", "-c", "import os\np=" + root.todoFilePy + "\ntry:\n    os.makedirs(os.path.dirname(p),exist_ok=True)\n    open(p,'a').close()\n    print(open(p,errors='replace').read(),end='')\nexcept Exception:\n    pass\n"]
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        const raw = String(text || "").split("\n")
-        let out = []
-        for (let i = 0; i < raw.length; i++) {
-          let line = raw[i]
-          if (line.endsWith("\r")) line = line.slice(0, -1)
-          if (line === "") continue
-          if ((line[0] === "0" || line[0] === "1") && line[1] === "\t") {
-            const t = line.slice(2).trim()
-            if (t !== "") out.push({ done: line[0] === "1", text: t })
-          } else if (line.trim() !== "") {
-            out.push({ done: false, text: line.trim() })
-          }
-        }
-        root.allEntries = out
-        root._loading = false
-        root._everLoaded = true
-        root.resetEditState()
-        root.clearHold()
-        if (root.selectedIndex >= root.filtered.length) root.selectedIndex = Math.max(0, root.filtered.length - 1)
-      }
-    }
-    onExited: { root._loading = false; root._everLoaded = true }
+  FileView {
+    id: todoFile
+    path: root.storagePath
+    blockLoading: true
+    atomicWrites: true
+    printErrors: false
+    onSaveFailed: root.notify("Todo", "Failed to save list")
   }
 
-  Process {
-    id: saveProc
-    running: false
-    stdout: StdioCollector { waitForEnd: true; onStreamFinished: {} }
-    onExited: { if (exitCode !== 0) root.notify("Todo", "Failed to save list") }
+  // Reads the list from disk, replacing what is in memory.
+  function load() {
+    todoFile.reload()
+    todoFile.waitForJob()
+    allEntries = parse(todoFile.text())
+    _editEntry = null
+    _editDraft = ""
+    _editIsNew = false
+    selectedIndex = Nav.at(filtered.length, selectedIndex)
   }
+  function save() { todoFile.setText(serialize()) }
 
+  Component.onCompleted: load()
+
+  // ── Mutations ────────────────────────────────────────────────────────
   function realIndexOf(entry) { return allEntries.indexOf(entry) }
 
   function setEntry(ri, entry) {
+    if (ri < 0) return
     const next = allEntries.slice()
     next[ri] = entry
     allEntries = next
     save()
   }
 
-  function removeAt(ri) {
+  function removeEntry(entry) {
+    const ri = realIndexOf(entry)
+    if (ri < 0) return false
     const next = allEntries.slice()
     next.splice(ri, 1)
     allEntries = next
+    save()
+    return true
   }
 
-  // Holds a filtered index across the coming model swap, synchronously so
-  // the highlight never flashes row 0. Pair with onCurrentIndexChanged.
-  function holdSelection(target) {
-    const n = filtered.length
-    if (n === 0) { clearHold(); selectedIndex = 0; return }
-    const t = Math.max(0, Math.min(target, n - 1))
-    _pendingSel = t
-    _wantCy = Math.floor(t / root.visibleRows) * root.visibleRows * (root.rowHeight + root.listSpacing)
-    selectedIndex = t
+  function select(i) { selectedIndex = Nav.at(filtered.length, i) }
+  function selectEntry(entry) {
+    const i = filtered.indexOf(entry)
+    if (i >= 0) selectedIndex = i
   }
-  function clearHold() { _pendingSel = -1; _wantCy = -1 }
+  function move(delta) { selectedIndex = Nav.clamp(filtered.length, selectedIndex, delta) }
 
-  function toggleAt(idx) {
-    idx = settleAndRetarget(idx)
-    const list = filtered
-    if (idx < 0 || idx >= list.length) return
-    const ri = realIndexOf(list[idx])
-    if (ri < 0) return
-    setEntry(ri, { done: !allEntries[ri].done, text: allEntries[ri].text })
-    holdSelection(idx)
-  }
-
-  function deleteAt(idx) {
-    let list = filtered
-    if (idx < 0 || idx >= list.length) return
-    if (_editFilteredIdx === idx) {
-      resetEditState()
-      list = filtered
-    } else {
-      const target = list[idx]
-      settleEdit()
-      list = filtered
-      idx = list.indexOf(target)
-      if (idx < 0) return
+  // ── Inline editing ───────────────────────────────────────────────────
+  // Writes the draft back and clears the edit state. Returns the surviving
+  // entry (a new object after a text change), or null when it is gone.
+  function applyEdit(t) {
+    const entry = _editEntry
+    const isNew = _editIsNew
+    _editEntry = null
+    _editDraft = ""
+    _editIsNew = false
+    if (!entry) return null
+    if (t === "") {
+      if (isNew) removeEntry(entry)
+      return isNew ? null : entry
     }
-    const ri = realIndexOf(list[idx])
-    if (ri < 0) return
-    removeAt(ri)
-    save()
-    holdSelection(idx)
+    if (!isNew && t === entry.text) return entry
+    const next = { done: entry.done, text: t }
+    setEntry(realIndexOf(entry), next)
+    return next
   }
 
-  function copyAt(idx) {
-    const list = filtered
-    if (idx < 0 || idx >= list.length) return
-    const t = list[idx].text
-    Quickshell.execDetached(["sh", "-c", "printf '%s' " + shellEscape(t) + " | wl-copy && notify-send -t 2000 -a 'Todo' 'Copied to clipboard' " + shellEscape(t)])
-    close()
+  // Commits the in-progress edit (or `text` when given) and keeps the row
+  // selected when it survives the commit.
+  function settleEdit(text) {
+    if (_editEntry === null) return null
+    const kept = applyEdit(sanitize(text === undefined ? _editDraft : text).trim())
+    const i = kept ? filtered.indexOf(kept) : -1
+    selectedIndex = i >= 0 ? i : Nav.at(filtered.length, selectedIndex)
+    return kept
   }
 
-  function moveItem(idx, dir) {
-    idx = settleAndRetarget(idx)
+  function cancelEdit() {
+    if (_editEntry === null) return
+    const entry = _editEntry
+    const isNew = _editIsNew
+    _editEntry = null
+    _editDraft = ""
+    _editIsNew = false
+    if (isNew) removeEntry(entry)
+    selectedIndex = Nav.at(filtered.length, selectedIndex)
+  }
+
+  function startEdit(idx) {
     const list = filtered
     if (idx < 0 || idx >= list.length) return
-    const ri = realIndexOf(list[idx])
-    const ni = ri + dir
-    if (ri < 0 || ni < 0 || ni >= allEntries.length) return
-    const next = allEntries.slice()
-    const tmp = next[ri]
-    next[ri] = next[ni]
-    next[ni] = tmp
-    allEntries = next
-    save()
-    holdSelection(filtered.indexOf(next[ni]))
+    const entry = list[idx]
+    if (_editEntry === entry) return
+    settleEdit()
+    const i = filtered.indexOf(entry)
+    if (i < 0) return
+    _editEntry = entry
+    _editDraft = entry.text
+    _editIsNew = false
+    selectedIndex = i
   }
 
   function appendEmptyRow() {
     settleEdit()
-    const next = allEntries.slice()
     const item = { done: false, text: "" }
-    next.push(item)
-    allEntries = next
-    _editRef = item
+    allEntries = allEntries.concat([item])
+    _editEntry = item
     _editDraft = ""
     _editIsNew = true
-    _editFilteredIdx = filtered.indexOf(item)
-    holdSelection(_editFilteredIdx)
+    selectedIndex = filtered.indexOf(item)
   }
 
-  function startEdit(fidx) {
-    if (_editFilteredIdx === fidx) return
+  // Commits any in-progress edit, then returns the filtered index of the row
+  // that was at `idx`, or -1 when that row is gone.
+  function settleAt(idx) {
+    const list = filtered
+    const target = (idx >= 0 && idx < list.length) ? list[idx] : null
+    if (_editEntry === null) return target ? list.indexOf(target) : -1
     settleEdit()
+    return target ? filtered.indexOf(target) : -1
+  }
+
+  // ── Actions ──────────────────────────────────────────────────────────
+  function toggleAt(idx) {
+    idx = settleAt(idx)
+    if (idx < 0) return
+    const e = filtered[idx]
+    setEntry(realIndexOf(e), { done: !e.done, text: e.text })
+    select(idx)
+  }
+
+  function deleteAt(idx) {
     const list = filtered
-    if (fidx < 0 || fidx >= list.length) return
-    _editRef = list[fidx]
-    _editDraft = list[fidx].text
-    _editIsNew = false
-    clearHold()
-    selectedIndex = fidx
-    _editFilteredIdx = fidx
+    const target = (idx >= 0 && idx < list.length) ? list[idx] : null
+    if (!target) return
+    if (_editEntry === target) cancelEdit()
+    else settleEdit()
+    const at = filtered.indexOf(target)
+    if (!removeEntry(target)) return
+    select(at)
   }
 
-  function commitEditText(fidx, text) {
-    if (_editFilteredIdx !== fidx) return
-    const t = sanitize(text).trim()
-    if (t === "") return
+  function copyAt(idx) {
+    idx = settleAt(idx)
+    if (idx < 0) return
+    const t = filtered[idx].text
+    Quickshell.clipboardText = t
+    notify("Copied to clipboard", t)
+    close()
+  }
+
+  function moveItem(idx, dir) {
+    idx = settleAt(idx)
+    if (idx < 0) return
     const list = filtered
-    if (fidx < 0 || fidx >= list.length) { resetEditState(); return }
-    const ri = realIndexOf(list[fidx])
-    if (ri < 0) { resetEditState(); return }
-    setEntry(ri, { done: allEntries[ri].done, text: t })
-    resetEditState()
-    holdSelection(fidx)
-  }
-
-  function escapeEdit(fidx) {
-    if (_editFilteredIdx !== fidx) return
-    if (_editIsNew) {
-      const ri = allEntries.indexOf(_editRef)
-      resetEditState()
-      if (ri >= 0) removeAt(ri)
-      holdSelection(fidx)
-    } else {
-      resetEditState()
-    }
-  }
-
-  // Returns the surviving object, or null when the row is gone.
-  function settleEdit() {
-    if (_editFilteredIdx < 0) return null
-    const f = filtered
-    const t = sanitize(_editDraft).trim()
-    if (_editIsNew) {
-      const ri = allEntries.indexOf(_editRef)
-      let kept = null
-      if (ri >= 0) {
-        if (t === "") {
-          removeAt(ri)
-        } else {
-          setEntry(ri, { done: allEntries[ri].done, text: t })
-          kept = allEntries[ri]
-        }
-      }
-      resetEditState()
-      return kept
-    }
-    if (_editFilteredIdx >= f.length) { resetEditState(); return null }
-    const entry = f[_editFilteredIdx]
+    const entry = list[idx]
+    const other = list[idx + dir]
+    if (!other) return
     const ri = realIndexOf(entry)
-    if (ri < 0) { resetEditState(); return null }
-    if (t !== "" && t !== allEntries[ri].text) {
-      setEntry(ri, { done: allEntries[ri].done, text: t })
-      resetEditState()
-      return allEntries[ri]
-    }
-    resetEditState()
-    return entry
-  }
-
-  function settleAndRetarget(idx) {
-    const f = filtered
-    const target = (idx >= 0 && idx < f.length) ? f[idx] : null
-    const wasEditing = _editFilteredIdx >= 0
-    const kept = settleEdit()
-    if (!wasEditing) return target ? filtered.indexOf(target) : -1
-    if (!kept) return -1
-    return filtered.indexOf(kept)
-  }
-
-  function move(delta) {
-    clearHold()
-    selectedIndex = Nav.wrap(filtered.length, selectedIndex, delta)
-  }
-  function moveNoWrap(delta) {
-    clearHold()
-    selectedIndex = Nav.clamp(filtered.length, selectedIndex, delta)
-  }
-  function pageMove(dir) {
-    clearHold()
-    selectedIndex = Nav.page(filtered.length, selectedIndex, 1, root.visibleRows, dir)
+    const ni = realIndexOf(other)
+    if (ri < 0 || ni < 0) return
+    const next = allEntries.slice()
+    next[ri] = other
+    next[ni] = entry
+    allEntries = next
+    save()
+    selectEntry(entry)
   }
 
   function handleKey(event) {
@@ -320,10 +288,8 @@ Scope {
     if (ctrl && event.key === Qt.Key_N) { appendEmptyRow(); event.accepted = true; return true }
     if (ctrl && event.key === Qt.Key_E) { startEdit(selectedIndex); event.accepted = true; return true }
     if (ctrl && event.key === Qt.Key_Y) { copyAt(selectedIndex); event.accepted = true; return true }
-    if (alt && event.key === Qt.Key_J) { moveItem(selectedIndex, 1); event.accepted = true; return true }
-    if (alt && event.key === Qt.Key_K) { moveItem(selectedIndex, -1); event.accepted = true; return true }
-    if (alt && event.key === Qt.Key_Down) { moveItem(selectedIndex, 1); event.accepted = true; return true }
-    if (alt && event.key === Qt.Key_Up) { moveItem(selectedIndex, -1); event.accepted = true; return true }
+    if (alt && (event.key === Qt.Key_J || event.key === Qt.Key_Down)) { moveItem(selectedIndex, 1); event.accepted = true; return true }
+    if (alt && (event.key === Qt.Key_K || event.key === Qt.Key_Up)) { moveItem(selectedIndex, -1); event.accepted = true; return true }
     return false
   }
 
@@ -332,51 +298,38 @@ Scope {
 
     Variants {
       model: Quickshell.screens
-      PanelWindow {
+      Modal {
         required property var modelData
         screen: modelData
         visible: root.visible
-        color: "transparent"
-        exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "quickshell-todo"
-        WlrLayershell.layer: WlrLayer.Overlay
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
-        anchors { top: true; bottom: true; left: true; right: true }
-
-        MouseArea { anchors.fill: parent; onClicked: root.close() }
-        Rectangle { anchors.fill: parent; color: Theme.dim }
+        namespace: "quickshell-todo"
+        onDismissed: root.close()
 
         Rectangle {
-          width: parent.width
-          height: root.drawerHeight
+          id: drawer
           anchors.top: parent.top
-          anchors.topMargin: 0
           anchors.left: parent.left
           anchors.right: parent.right
+          height: root.drawerHeight
           color: Theme.bg
-          border.width: 0
-          radius: 0
           clip: true
-          LayoutMirroring.enabled: false
           focus: true
-          property int editIdxMirror: root._editFilteredIdx
-          onEditIdxMirrorChanged: { if (editIdxMirror < 0 && root.visible) Qt.callLater(() => searchField.forceActiveFocus()) }
+
           Keys.onPressed: event => {
             if (root.handleKey(event)) return
             if (event.key === Qt.Key_Escape) { root.close(); event.accepted = true }
-            else if (event.key === Qt.Key_R && !(event.modifiers & Qt.AltModifier) && !(event.modifiers & Qt.ControlModifier)) { root.refresh(); event.accepted = true }
           }
-          MouseArea { anchors.fill: parent; onClicked: {} }
+          MouseArea { anchors.fill: parent; onClicked: searchField.forceActiveFocus() }
 
           ColumnLayout {
             anchors.fill: parent
-            anchors.margins: 8
+            anchors.margins: root.pad
             anchors.topMargin: 0
-            spacing: 8
+            spacing: root.pad
 
             Rectangle {
               Layout.fillWidth: true
-              height: root.rowHeight
+              Layout.preferredHeight: root.headerHeight
               color: Theme.bg
               Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 2; color: Theme.border; opacity: 0.6 }
               RowLayout {
@@ -386,14 +339,16 @@ Scope {
                 spacing: 10
                 Rectangle {
                   Layout.preferredWidth: addBtnRow.implicitWidth + 28
-                  Layout.preferredHeight: 28; radius: 14
+                  Layout.preferredHeight: 28
+                  radius: 14
                   color: addMouse.containsMouse ? Theme.surfaceHover : Theme.surface
-                  border.color: addMouse.containsMouse ? Theme.fg : Theme.border; border.width: 1
+                  border.color: addMouse.containsMouse ? Theme.fg : Theme.border
+                  border.width: 1
                   RowLayout {
                     id: addBtnRow
                     anchors.centerIn: parent
                     spacing: 6
-                    Text { text: ""; color: Theme.fg; font.family: Theme.nerdFont; font.pixelSize: 12 }
+                    Text { text: "\uf055"; color: Theme.fg; font.family: Theme.nerdFont; font.pixelSize: 12 }
                     Text { text: "Add Task"; color: Theme.fg; font.family: Theme.monoFont; font.pixelSize: 11; font.bold: true }
                   }
                   MouseArea {
@@ -402,44 +357,44 @@ Scope {
                     onClicked: root.appendEmptyRow()
                   }
                 }
-                Text { text: ""; color: Theme.fg; opacity: 0.85; font.family: Theme.nerdFont; font.pixelSize: 14 }
+                Text { text: "\uf002"; color: Theme.fg; opacity: 0.85; font.family: Theme.nerdFont; font.pixelSize: 14 }
                 TextInput {
                   id: searchField
                   Layout.fillWidth: true
                   color: Theme.fg
-                  font.family: Theme.monoFont; font.pixelSize: 13
-                  focus: true; activeFocusOnTab: false
-                  onTextChanged: root.query = text
-                  onAccepted: root.toggleAt(root.selectedIndex)
+                  font.family: Theme.monoFont
+                  font.pixelSize: 13
+                  focus: true
+                  activeFocusOnTab: false
+                  text: root.query
+                  onTextChanged: if (root.query !== text) root.query = text
                   Keys.onPressed: event => {
                     if (root.handleKey(event)) return
-                    if (event.key === Qt.Key_Escape) { root.close(); event.accepted = true }
-                    else if (event.key === Qt.Key_Backtab) { root.move(-1); event.accepted = true }
-                    else if (event.key === Qt.Key_Tab) {
-                      if (event.modifiers & Qt.ShiftModifier) root.move(-1)
-                      else root.move(1)
-                      event.accepted = true
-                    }
-                    else if (event.key === Qt.Key_Up) { root.moveNoWrap(-1); event.accepted = true }
-                    else if (event.key === Qt.Key_Down) { root.moveNoWrap(1); event.accepted = true }
-                    else if (event.key === Qt.Key_PageUp) { root.pageMove(-1); event.accepted = true }
-                    else if (event.key === Qt.Key_PageDown) { root.pageMove(1); event.accepted = true }
-                    else if (event.key === Qt.Key_Delete) {
-                      root.deleteAt(root.selectedIndex)
-                      event.accepted = true
-                    }
-                    else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { root.toggleAt(root.selectedIndex); event.accepted = true }
+                    if (event.key === Qt.Key_Escape) { root.close(); event.accepted = true; return }
+                    if (event.key === Qt.Key_Delete) { root.deleteAt(root.selectedIndex); event.accepted = true; return }
+                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { root.toggleAt(root.selectedIndex); event.accepted = true; return }
+                    if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_R) { root.load(); event.accepted = true; return }
+                    const ni = Nav.keyIndex(event, root.filtered.length, root.selectedIndex, 1, root.visibleRows)
+                    if (ni >= 0) { root.selectedIndex = ni; event.accepted = true }
                   }
                   Text {
                     anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
-                    text: "Search: Todo"; color: Theme.fg; opacity: 0.45; font.family: Theme.monoFont; font.pixelSize: 13; visible: searchField.text === ""
+                    text: "Search: Todo"; color: Theme.fg; opacity: 0.45
+                    font.family: Theme.monoFont; font.pixelSize: 13
+                    visible: searchField.text === ""
                   }
                 }
                 Text {
-                  visible: searchField.text !== ""; text: ""; color: Theme.fg; opacity: 0.55; font.family: Theme.nerdFont; font.pixelSize: 12
-                  MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { searchField.text = ""; root.query = "" } }
+                  visible: searchField.text !== ""
+                  text: "\uf00d"; color: Theme.fg; opacity: 0.55
+                  font.family: Theme.nerdFont; font.pixelSize: 12
+                  MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.query = "" }
                 }
-                Text { text: root.filtered.length + "/" + root.allEntries.length; color: Theme.fg; opacity: root._loading ? 0.25 : 0.45; font.family: Theme.monoFont; font.pixelSize: 11 }
+                Text {
+                  text: root.filtered.length + "/" + root.allEntries.length
+                  color: Theme.fg; opacity: 0.45
+                  font.family: Theme.monoFont; font.pixelSize: 11
+                }
               }
             }
 
@@ -447,6 +402,7 @@ Scope {
               Layout.fillWidth: true
               Layout.preferredHeight: root.contentHeight
               clip: true
+
               ListView {
                 id: listView
                 anchors.fill: parent
@@ -455,15 +411,13 @@ Scope {
                 boundsBehavior: Flickable.StopAtBounds
                 spacing: root.listSpacing
                 model: root.filtered
-                currentIndex: root.selectedIndex
-                onCountChanged: { if (count > 0 && root._everLoaded) Nav.snap(listView, root.selectedIndex, 1, root.visibleRows) }
-                onContentHeightChanged: {
-                  if (root._wantCy > 0 && root._everLoaded) Nav.snap(listView, root.selectedIndex, 1, root.visibleRows)
+                onCountChanged: Nav.snap(listView, root.selectedIndex, 1, root.visibleRows)
+
+                Connections {
+                  target: root
+                  function onSelectedIndexChanged() { Nav.snap(listView, root.selectedIndex, 1, root.visibleRows) }
                 }
-                onContentYChanged: {
-                  if (root._wantCy > 0 && root._everLoaded && Math.round(contentY) === 0) Nav.snap(listView, root.selectedIndex, 1, root.visibleRows)
-                  else if (root._wantCy >= 0 && Math.round(contentY) === root._wantCy) root._wantCy = -1
-                }
+
                 footer: Item {
                   width: listView.width
                   height: {
@@ -476,38 +430,37 @@ Scope {
                     return Math.max(0, lastPageStart * pitch + viewport - content)
                   }
                 }
-                onCurrentIndexChanged: {
-                  if (root._pendingSel >= 0) {
-                    if (currentIndex !== root._pendingSel) root.selectedIndex = root._pendingSel
-                  } else {
-                    root.selectedIndex = currentIndex
-                  }
-                  if (root._everLoaded) Nav.snap(listView, currentIndex, 1, root.visibleRows)
-                }
+
                 delegate: Rectangle {
                   id: del
                   required property var modelData
                   required property int index
-                  readonly property bool isEditing: root._editFilteredIdx === index
+                  readonly property bool isEditing: root._editEntry !== null && del.modelData === root._editEntry
+
                   width: listView.width - 15
                   height: root.rowHeight
-                  color: root.selectedIndex === index ? Theme.surfaceHover : "transparent"
+                  color: root.selectedIndex === index ? Theme.surfaceHover : (rowMouse.containsMouse ? Theme.surface : "transparent")
                   border.color: root.selectedIndex === index ? Theme.border : "transparent"
                   border.width: root.selectedIndex === index ? 1 : 0
+
                   function primeEditor() {
-                    editor.text = del.modelData.text
+                    editor.text = root._editDraft
                     editor.cursorPosition = editor.text.length
                     Qt.callLater(() => editor.forceActiveFocus())
                   }
-                  onIsEditingChanged: { if (isEditing) primeEditor() }
-                  Component.onCompleted: { if (isEditing) primeEditor() }
-                  onVisibleChanged: { if (visible && del.isEditing) primeEditor() }
+                  onIsEditingChanged: {
+                    if (del.isEditing) del.primeEditor()
+                    else if (root._editEntry === null) searchField.forceActiveFocus()
+                  }
+                  Component.onCompleted: { if (del.isEditing) del.primeEditor() }
+
                   RowLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: 14; anchors.rightMargin: 14
+                    anchors.leftMargin: 14
+                    anchors.rightMargin: 14
                     spacing: 10
                     Text {
-                      text: del.modelData.done ? "󰄵" : "󰄱"
+                      text: del.modelData.done ? "\uf0135" : "\uf0131"
                       color: del.modelData.done ? Theme.accent : Theme.fg
                       opacity: del.modelData.done ? 1 : 0.7
                       font.family: Theme.nerdFont; font.pixelSize: 15
@@ -519,8 +472,9 @@ Scope {
                       color: Theme.fg; font.family: Theme.monoFont; font.pixelSize: 12
                       font.strikeout: del.modelData.done
                       opacity: del.modelData.done ? 0.45 : 1
-                      elide: Text.ElideRight; Layout.fillWidth: true
-                      horizontalAlignment: Text.AlignLeft; LayoutMirroring.enabled: false
+                      elide: Text.ElideRight
+                      Layout.fillWidth: true
+                      horizontalAlignment: Text.AlignLeft
                       font.bold: root.selectedIndex === del.index
                     }
                     TextInput {
@@ -531,37 +485,52 @@ Scope {
                       font.family: Theme.monoFont; font.pixelSize: 12
                       activeFocusOnTab: false
                       onTextChanged: root._editDraft = text
-                      onAccepted: root.commitEditText(del.index, text)
                       Keys.onPressed: event => {
-                        if (event.key === Qt.Key_Escape) { root.escapeEdit(del.index); event.accepted = true }
-                        else if (event.key === Qt.Key_Up) { root.commitEditText(del.index, editor.text); if (root._editFilteredIdx < 0) root.moveNoWrap(-1); event.accepted = true }
-                        else if (event.key === Qt.Key_Down) { root.commitEditText(del.index, editor.text); if (root._editFilteredIdx < 0) root.moveNoWrap(1); event.accepted = true }
-                        else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { root.commitEditText(del.index, editor.text); event.accepted = true }
+                        if (event.key === Qt.Key_Escape) { root.cancelEdit(); event.accepted = true }
+                        else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { root.settleEdit(editor.text); event.accepted = true }
+                        else if (event.key === Qt.Key_Up) { root.settleEdit(editor.text); root.move(-1); event.accepted = true }
+                        else if (event.key === Qt.Key_Down) { root.settleEdit(editor.text); root.move(1); event.accepted = true }
                       }
                     }
                   }
+
                   MouseArea {
-                    anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                    id: rowMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
                     acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                     onClicked: mouse => {
-                      if (root._editFilteredIdx === del.index) return
-                      if (mouse.button === Qt.RightButton) { root.clearHold(); root.startEdit(del.index) }
-                      else if (mouse.button === Qt.MiddleButton) { root.clearHold(); root.settleEdit(); root.deleteAt(del.index) }
+                      if (del.isEditing) return
+                      if (mouse.button === Qt.RightButton) root.startEdit(del.index)
+                      else if (mouse.button === Qt.MiddleButton) root.deleteAt(del.index)
                       else if (root.selectedIndex === del.index) root.toggleAt(del.index)
-                      else { root.clearHold(); root.settleEdit(); root.selectedIndex = del.index }
+                      else {
+                        const entry = del.modelData
+                        root.settleEdit()
+                        root.selectEntry(entry)
+                      }
                     }
                   }
                 }
+
                 Text {
-                  anchors.centerIn: parent; visible: root._everLoaded && root.filtered.length === 0
+                  anchors.centerIn: parent
+                  visible: root.filtered.length === 0
                   text: root.allEntries.length === 0 ? "No todos yet — Ctrl+N to add" : "No matches"
-                  color: Theme.fg; opacity: 0.55; font.family: Theme.monoFont; font.pixelSize: 13
+                  color: Theme.fg; opacity: 0.55
+                  font.family: Theme.monoFont; font.pixelSize: 13
                 }
+
                 Rectangle {
                   visible: listView.contentHeight > listView.height + 1
                   width: 4; radius: 2
-                  anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
-                  anchors.rightMargin: 2; anchors.topMargin: 2; anchors.bottomMargin: 2
+                  anchors.right: parent.right
+                  anchors.top: parent.top
+                  anchors.bottom: parent.bottom
+                  anchors.rightMargin: 2
+                  anchors.topMargin: 2
+                  anchors.bottomMargin: 2
                   color: Theme.surface; opacity: 0.6
                   Rectangle {
                     width: parent.width
@@ -575,7 +544,7 @@ Scope {
 
             Rectangle {
               Layout.fillWidth: true
-              height: 28
+              Layout.preferredHeight: root.footerHeight
               color: Theme.surface
               radius: Theme.radiusSm
               RowLayout {
@@ -583,27 +552,20 @@ Scope {
                 anchors.leftMargin: 12
                 anchors.rightMargin: 12
                 spacing: 10
-                Text { text: "↵ Toggle"; color: Theme.fg; font.family: Theme.monoFont; font.pixelSize: 10; font.bold: true }
-                Text { text: "•"; color: Theme.fg; opacity: 0.30; font.pixelSize: 10 }
-                Text { text: "Ctrl+N Add"; color: Theme.fg; opacity: 0.70; font.family: Theme.monoFont; font.pixelSize: 10 }
-                Text { text: "•"; color: Theme.fg; opacity: 0.30; font.pixelSize: 10 }
-                Text { text: "Ctrl+E Edit"; color: Theme.fg; opacity: 0.70; font.family: Theme.monoFont; font.pixelSize: 10 }
-                Text { text: "•"; color: Theme.fg; opacity: 0.30; font.pixelSize: 10 }
-                Text { text: "Ctrl+Y Yank"; color: Theme.fg; opacity: 0.70; font.family: Theme.monoFont; font.pixelSize: 10 }
-                Text { text: "•"; color: Theme.fg; opacity: 0.30; font.pixelSize: 10 }
-                Text { text: "Del Delete"; color: Theme.fg; opacity: 0.70; font.family: Theme.monoFont; font.pixelSize: 10 }
-                Text { text: "•"; color: Theme.fg; opacity: 0.30; font.pixelSize: 10 }
-                Text { text: "Alt+J/K Move"; color: Theme.fg; opacity: 0.70; font.family: Theme.monoFont; font.pixelSize: 10 }
-                Text { text: "•"; color: Theme.fg; opacity: 0.30; font.pixelSize: 10 }
-                Text { text: "Esc Close"; color: Theme.fg; opacity: 0.70; font.family: Theme.monoFont; font.pixelSize: 10 }
+                KeyHints {
+                  items: ["↵ Toggle", "|", "Ctrl+N Add", "|", "Ctrl+E Edit", "|", "Ctrl+Y Yank", "|", "Del Delete", "|", "Alt+J/K Move", "|", "Esc Close"]
+                }
                 Item { Layout.fillWidth: true }
-                Text { text: root.pendingCount + " pending"; color: Theme.fg; opacity: 0.45; font.family: Theme.monoFont; font.pixelSize: 10 }
+                Text {
+                  text: root.pendingCount + " pending"
+                  color: Theme.fg; opacity: 0.45
+                  font.family: Theme.monoFont; font.pixelSize: 10
+                }
               }
             }
           }
 
           Component.onCompleted: if (root.visible) searchField.forceActiveFocus()
-          Connections { target: root; function onVisibleChanged() { if (root.visible) { searchField.text = ""; root.query = ""; root.resetEditState(); searchField.forceActiveFocus() } } }
         }
       }
     }

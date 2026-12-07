@@ -22,7 +22,6 @@ QtObject {
   readonly property int radiusSm: 6
   readonly property int radiusMd: 10
   readonly property int radiusLg: 14
-  readonly property int radiusXl: 20
 
   // ── Metrics ────────────────────────────────────────────────────────
   readonly property int barHeight: 24

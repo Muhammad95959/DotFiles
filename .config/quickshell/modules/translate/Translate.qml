@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
+
 import "../launcher/logic/match.js" as Match
 
 Scope {
@@ -11,9 +12,15 @@ Scope {
   required property var qmenu
 
   property bool active: false
+  property string _prevStyle: "Default"
+  property string _prevPrompt: ""
+
+  readonly property string translateUrl: "https://translate.google.com.eg/?hl=ar&tab=rT1&op=translate"
 
   function toggle() { active ? close() : open() }
   function open() {
+    _prevStyle = qmenu.currentStyle
+    _prevPrompt = qmenu.prompt
     qmenu.currentStyle = "Oneliner"
     qmenu.prompt = "Translate:"
     qmenu.placeholder = "Translate · Auto AR ↔ EN"
@@ -22,32 +29,40 @@ Scope {
     qmenu.open()
   }
   function close() {
-    active = false
+    if (!active)
+      return
     if (qmenu.visible)
       qmenu.close()
+    _restore()
+  }
+  // qmenu is shared: leave it exactly as another module left it.
+  function _restore() {
+    if (!active)
+      return
+    active = false
+    qmenu.currentStyle = _prevStyle
+    qmenu.prompt = _prevPrompt
   }
   function doTranslate(text) {
-    const t = String(text || "").trim()
-    if (t.length === 0)
+    const t = String(text ?? "").trim()
+    if (t.length === 0) {
+      close()
       return
-    const enToAr = "https://translate.google.com.eg/?hl=ar&tab=rT1&sl=en&tl=ar&op=translate"
-    const arToEn = "https://translate.google.com.eg/?hl=ar&tab=rT1&sl=ar&tl=en&op=translate"
-    const base = Match.isArabic(t) ? arToEn : enToAr
-    const url = base + "&text=" + encodeURIComponent(t)
+    }
+    const sl = Match.isArabic(t) ? "ar" : "en"
+    const tl = sl === "ar" ? "en" : "ar"
+    const url = root.translateUrl + "&sl=" + sl + "&tl=" + tl + "&text=" + encodeURIComponent(t)
     Quickshell.execDetached(["brave-origin", "--app=" + url, "--test-type", "--password-store=basic"])
     close()
   }
 
   Connections {
     target: root.qmenu
-    function onAccepted(item, idx) {
-      if (!root.active)
-        return
-      root.active = false
-      root.doTranslate(typeof item === "string" ? item : String(item ?? ""))
+    function onAccepted(item) {
+      if (root.active)
+        root.doTranslate(item)
     }
-    function onCancelled() { root.active = false }
-    function onVisibleChanged() { if (!root.qmenu.visible) root.active = false }
+    function onVisibleChanged() { if (!root.qmenu.visible) root._restore() }
   }
 
   IpcHandler {

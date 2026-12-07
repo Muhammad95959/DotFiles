@@ -1,2 +1,13 @@
 singleton Nav 1.0 Nav.qml
 singleton Theme 1.0 Theme.qml
+singleton Screens 1.0 Screens.qml
+singleton Hypr 1.0 Hypr.qml
+singleton Apps 1.0 Apps.qml
+Hints 1.0 Hints.qml
+Chips 1.0 Chips.qml
+Modal 1.0 Modal.qml
+SearchField 1.0 SearchField.qml
+ModalHeader 1.0 ModalHeader.qml
+KeyHints 1.0 KeyHints.qml
+ScrollHandle 1.0 ScrollHandle.qml
+FastWheel 1.0 FastWheel.qml

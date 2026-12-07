@@ -5,292 +5,419 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
-import Quickshell.Wayland
 
 import "../common"
 
 Scope {
   id: root
-  property bool visible: false
-  function toggle() { visible ? close() : open() }
-  function open() { visible = true; stage = "vms"; selectedIndex = 0; query = ""; refreshVms() }
-  function close() { visible = false; query = ""; selectedIndex = 0 }
 
+  property bool visible: false
   property string stage: "vms"
   property string query: ""
   property int selectedIndex: 0
+  property var vms: []
+  property bool loading: false
+  property string pendingVm: ""
+  property string pendingVmState: ""
+  property var _screen: null
+
+  readonly property int vmRows: 3
   readonly property int entryHeight: 42
   readonly property int entryGap: 6
-  readonly property int vmEntries: 3
   readonly property int menuWidth: 420
-  property var vms: []
-  property string _accum: ""
+  readonly property int rowsVisible: stage === "vms" ? vmRows : actions.length
+  readonly property int listHeight: rowsVisible * entryHeight + (rowsVisible - 1) * entryGap
+
+  // Safe first: a stray Enter on the action list must not force a VM off.
   readonly property var actions: [
-    { label: "Force off", icon: "󰐥" },
-    { label: "Shutdown", icon: "" },
-    { label: "Open with virt-viewer", icon: "󰖃" },
-    { label: "Open with virt-manager", icon: "󰣖" }
+    { key: "view", label: "Open with virt-viewer", icon: "󰖃" },
+    { key: "manager", label: "Open with virt-manager", icon: "󰣖" },
+    { key: "shutdown", label: "Shutdown", icon: "" },
+    { key: "destroy", label: "Force off", icon: "󰐥" }
   ]
-  readonly property int menuListHeight: Math.max(vmEntries, actions.length) * entryHeight + (Math.max(vmEntries, actions.length) - 1) * entryGap
-  readonly property int menuHeight: 180 + menuListHeight
+
+  // virDomainState order from libvirt.
+  readonly property var stateNames: ["no state", "running", "blocked", "paused", "in shutdown", "shut off", "crashed", "pmsuspended"]
+
+  readonly property var filteredVms: vms.filter(v => Nav.matches(query, v.name))
+  readonly property var filteredActions: actions.filter(a => Nav.matches(query, a.label))
+  readonly property int currentCount: stage === "vms" ? filteredVms.length : filteredActions.length
   readonly property string selectedVmState: {
-    if (stage !== "vms" || filteredVms.length === 0 || selectedIndex < 0 || selectedIndex >= filteredVms.length) return ""
+    if (stage !== "vms" || selectedIndex < 0 || selectedIndex >= filteredVms.length) return ""
     return filteredVms[selectedIndex].state || ""
   }
-  property string pendingVm: ""
-  property bool _blockHover: false
-  function _markKeyboard() { _blockHover = true }
-  function shQuote(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'" }
-  function matchAll(hay, toks) {
-    for (let t = 0; t < toks.length; t++) if (!hay.includes(toks[t])) return false
-    return true
+
+  // A live domain gets the action menu; anything else just starts and views.
+  readonly property var activeStates: ({ running: 1, blocked: 1, paused: 1, "in shutdown": 1, pmsuspended: 1, crashed: 1 })
+
+  function isActive(state) { return root.activeStates[state] === 1 }
+
+  function stateName(code) {
+    return root.stateNames[code] || "unknown"
   }
 
-  readonly property var filteredVms: {
-    const q = query.toLowerCase().trim()
-    if (q === "") return vms
-    const toks = q.split(/\s+/)
-    return vms.filter(v => matchAll(v.name.toLowerCase(), toks))
-  }
-  readonly property var filteredActions: {
-    const q = query.toLowerCase().trim()
-    if (q === "") return actions
-    const toks = q.split(/\s+/)
-    return actions.filter(a => matchAll(a.label.toLowerCase(), toks))
-  }
-  property int currentCount: stage === "vms" ? filteredVms.length : filteredActions.length
+  function toggle() { visible ? close() : open() }
 
-  onQueryChanged: selectedIndex = 0
-  onVisibleChanged: { if (visible) { query=""; selectedIndex = 0; _blockHover = true } else { query=""; selectedIndex = 0 } }
-
-  function refreshVms() {
-    _accum = ""
+  function open() {
+    _screen = Screens.focusedScreen()
+    query = ""
+    selectedIndex = 0
+    stage = "vms"
+    pendingVm = ""
+    pendingVmState = ""
+    loading = true
+    visible = true
     ensureProc.running = true
   }
 
-  Process {
-    id: ensureProc
-    command: ["sh","-c","sudo systemctl start libvirtd 2>/dev/null; sudo virsh net-start default 2>/dev/null || true; echo done"]
-    onExited: listProc.running = true
+  function close() {
+    visible = false
+    query = ""
+    selectedIndex = 0
+    stage = "vms"
+    pendingVm = ""
+    pendingVmState = ""
+    loading = false
   }
 
-  Process {
-    id: listProc
-    command: ["sh","-c","sudo virsh list --all --name 2>/dev/null | sed '/^$/d'"]
-    stdout: SplitParser { onRead: data => root._accum += data + "\n" }
-    onExited: queryStates()
+  function refresh() {
+    if (listProc.running) return
+    loading = true
+    listProc.running = true
   }
 
-  function queryStates() {
-    stateAccum = ""
-    const names = _accum.split("\n").map(s=>s.trim()).filter(s=>s.length>0)
-    if (names.length === 0) { vms = []; selectedIndex = 0; return }
-    stateProc.command = ["sh","-c", names.map(n=> "printf " + root.shQuote(n + ":") + "; sudo virsh domstate " + root.shQuote(n) + " 2>/dev/null | tr -d '\\n'; echo").join("; ")]
-    stateProc.running = true
+  function shQuote(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'" }
+
+  function accept() {
+    if (stage === "vms") chooseVm(selectedIndex)
+    else chooseAction(selectedIndex)
   }
-  property string stateAccum: ""
-  Process {
-    id: stateProc
-    stdout: SplitParser { onRead: data => root.stateAccum += data + "\n" }
-    onExited: {
-      const lines = root.stateAccum.split("\n").map(s=>s.trim()).filter(s=>s.length>0)
-      const states = {}
-      for (let l of lines) {
-        const idx = l.indexOf(":")
-        if (idx < 0) continue
-        states[l.slice(0, idx)] = l.slice(idx+1).trim() || "unknown"
-      }
-      const names = root._accum.split("\n").map(s=>s.trim()).filter(s=>s.length>0)
-      root.vms = names.map(n => ({ name: n, state: states[n] || "unknown" }))
-      root.selectedIndex = 0
-    }
+
+  function back() {
+    query = ""
+    const idx = filteredVms.findIndex(v => v.name === root.pendingVm)
+    stage = "vms"
+    selectedIndex = idx >= 0 ? idx : 0
+    pendingVm = ""
+    pendingVmState = ""
   }
 
   function chooseVm(idx) {
     const list = filteredVms
-    if (idx<0||idx>=list.length) return
+    if (idx < 0 || idx >= list.length) return
     const vm = list[idx]
     pendingVm = vm.name
-    if (vm.state === "running") {
-      stage = "actions"; selectedIndex = 0; query = ""
+    pendingVmState = vm.state
+    if (isActive(vm.state)) {
+      selectedIndex = 0
+      query = ""
+      stage = "actions"
     } else {
       startAndView(vm.name)
     }
   }
+
   function chooseAction(idx) {
     const list = filteredActions
-    if (idx<0||idx>=list.length) return
-    const act = list[idx].label
-    const vm = pendingVm
-    if (act === "Force off") {
-      Quickshell.execDetached(["sh","-c","out=$(sudo virsh -c qemu:///system destroy " + shQuote(vm) + " 2>&1); notify-send \"VM\" \"$out\" 2>/dev/null || true"])
-    } else if (act === "Shutdown") {
-      Quickshell.execDetached(["sh","-c","out=$(sudo virsh -c qemu:///system shutdown " + shQuote(vm) + " 2>&1); notify-send \"VM\" \"$out\" 2>/dev/null || true"])
-    } else if (act === "Open with virt-viewer") {
-      Quickshell.execDetached(["sh","-c","SPICE_NOGRAB=1 virt-viewer --connect qemu:///system " + shQuote(vm) + " --full-screen &"])
-    } else if (act === "Open with virt-manager") {
-      Quickshell.execDetached(["sh","-c","virt-manager --connect qemu:///system --show-domain-console " + shQuote(vm) + " &"])
-    }
+    if (idx < 0 || idx >= list.length) return
+    const key = list[idx].key
+    const vm = shQuote(pendingVm)
+    if (key === "view")
+      Quickshell.execDetached(["sh", "-c", "SPICE_NOGRAB=1 virt-viewer --connect qemu:///system " + vm + " --full-screen &"])
+    else if (key === "manager")
+      Quickshell.execDetached(["sh", "-c", "virt-manager --connect qemu:///system --show-domain-console " + vm + " &"])
+    else if (key === "shutdown")
+      runVmCmd("virsh -c qemu:///system shutdown " + vm, "Shutdown")
+    else if (key === "destroy")
+      runVmCmd("virsh -c qemu:///system destroy " + vm, "Force off")
     close()
-  }
-  function startAndView(vm) {
-    Quickshell.execDetached(["sh","-c","if sudo virsh -c qemu:///system start " + shQuote(vm) + " 2>&1; then SPICE_NOGRAB=1 virt-viewer --connect qemu:///system " + shQuote(vm) + " --full-screen & else notify-send \"VM Launcher\" \"Failed to start " + vm.replace(/"/g,"") + "\"; fi"])
-    close()
-  }
-  function onAccepted() {
-    if (stage === "vms") chooseVm(selectedIndex)
-    else chooseAction(selectedIndex)
-  }
-  function onBack() {
-    if (stage === "actions") { stage = "vms"; selectedIndex = 0; query = "" }
-    else close()
   }
 
-  function move(delta){
-    _markKeyboard(); selectedIndex = Nav.wrap(currentCount, selectedIndex, delta)
+  function startAndView(name) {
+    const vm = shQuote(name)
+    Quickshell.execDetached(["sh", "-c",
+      "if out=$(virsh -c qemu:///system start " + vm + " 2>&1); then " +
+      "SPICE_NOGRAB=1 virt-viewer --connect qemu:///system " + vm + " --full-screen & " +
+      "else notify-send -u critical 'VM Launcher' " + shQuote("Failed to start " + name) + " \"$out\"; fi"])
+    close()
   }
-  function moveNoWrap(delta){
-    _markKeyboard(); selectedIndex = Nav.clamp(currentCount, selectedIndex, delta)
+
+  // Report the result of a mutating virsh call without interpolating its output.
+  function runVmCmd(cmd, label) {
+    Quickshell.execDetached(["sh", "-c",
+      "if out=$(" + cmd + " 2>&1); then notify-send 'VM' \"${out:-" + label + " sent}\"; " +
+      "else notify-send -u critical 'VM: " + label + " failed' \"$out\"; fi"])
   }
-  function pageMove(dir){
-    _markKeyboard(); if(currentCount===0)return; let rows=10; try{ const h=listView?listView.height:0; if(h>0) rows=Math.max(1, Math.floor(h/42))}catch(e){} selectedIndex = Nav.page(currentCount, selectedIndex, 1, rows, dir); const ni=selectedIndex; try{ Nav.follow(listView, ni) }catch(e){}
+
+  function applyDomStats(out) {
+    const lines = out.split("\n")
+    const list = []
+    let name = ""
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim()
+      if (line.startsWith("Domain: '")) {
+        if (name !== "") list.push({ name: name, state: "unknown" })
+        name = line.slice(9, -1)
+      } else if (name !== "" && line.startsWith("state.state=")) {
+        list.push({ name: name, state: root.stateName(parseInt(line.slice(12), 10)) })
+        name = ""
+      }
+    }
+    list.sort((a, b) => (root.isActive(a.state) ? 0 : 1) - (root.isActive(b.state) ? 0 : 1) || a.name.localeCompare(b.name))
+    root.vms = list
+    if (root.stage === "vms") root.selectedIndex = Nav.at(list.length, root.selectedIndex)
+  }
+
+  function handleKey(event) {
+    if (!event) return
+    if (event.key === Qt.Key_Escape) {
+      if (stage === "actions") back()
+      else if (query !== "") query = ""
+      else close()
+      event.accepted = true
+      return
+    }
+    if (event.key === Qt.Key_R && (event.modifiers & Qt.ControlModifier) && !(event.modifiers & Qt.AltModifier)) {
+      refresh()
+      event.accepted = true
+      return
+    }
+    if (event.key === Qt.Key_Backspace && stage === "actions" && query === "") {
+      back()
+      event.accepted = true
+      return
+    }
+    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+      accept()
+      event.accepted = true
+      return
+    }
+    const next = Nav.keyIndex(event, currentCount, selectedIndex, 1, rowsVisible)
+    if (next >= 0) {
+      selectedIndex = next
+      event.accepted = true
+    }
+  }
+
+  // libvirt is socket-activated; only the network needs a nudge. -n keeps a
+  // password prompt from hanging with no terminal attached.
+  Process {
+    id: ensureProc
+    command: ["sh", "-c",
+      "systemctl is-active --quiet libvirtd 2>/dev/null || sudo -n systemctl start libvirtd 2>/dev/null; " +
+      "virsh -c qemu:///system net-start default 2>/dev/null || sudo -n virsh -c qemu:///system net-start default 2>/dev/null; " +
+      "true"]
+    onExited: if (root.visible) root.refresh()
+  }
+
+  Process {
+    id: listProc
+    command: ["virsh", "-c", "qemu:///system", "domstats", "--list-active", "--list-inactive", "--state"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyDomStats(String(text || ""))
+    }
+    onExited: root.loading = false
   }
 
   LazyLoader {
     active: root.visible
 
     Variants {
-      model: Quickshell.screens
-      PanelWindow {
+      model: root._screen ? [root._screen] : []
+
+      Modal {
         required property var modelData
         screen: modelData
         visible: root.visible
-        color: "transparent"
-        exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.layer: WlrLayer.Overlay
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
-        WlrLayershell.namespace: "quickshell-virt"
-      anchors { top:true; bottom:true; left:true; right:true }
-      MouseArea{ anchors.fill: parent; onClicked: root.stage==="actions" ? root.onBack() : root.close() }
-      Rectangle{ anchors.fill: parent; color: Theme.dim }
-      Rectangle {
-        width: root.menuWidth; height: root.menuHeight; anchors.centerIn: parent; radius: Theme.radiusLg; color: Theme.bg; border.color: Theme.border; border.width:1; clip:true
-        LayoutMirroring.enabled: false
-        MouseArea{ anchors.fill: parent; hoverEnabled:true; onPositionChanged: if(root._blockHover) root._blockHover=false; onClicked:{} }
-        ColumnLayout {
-          id: col
-          anchors.fill: parent; anchors.margins:16; spacing:12
-          RowLayout {
-            Layout.fillWidth:true; spacing:10
-            Rectangle{ width:32; height:32; radius:8; color:Theme.surface; border.color:Theme.border; border.width:1; Text{ anchors.centerIn:parent; text: root.stage==="vms"?"󰢹":"󰄾"; color:Theme.fg; font.family:Theme.nerdFont; font.pixelSize:14 } }
-            ColumnLayout{
-              spacing:2
-              Text{ text: root.stage==="vms" ? "Virtual Machines" : pendingVm + " is running"; color:Theme.fg; font.family:Theme.monoFont; font.pixelSize:14; font.bold:true }
-              Text{ text: root.stage==="vms" ? (root.filteredVms.length + " vms") : "choose action"; color:Theme.fg; opacity:0.55; font.family:Theme.monoFont; font.pixelSize:11 }
+        namespace: "quickshell-virt"
+        onDismissed: root.close()
+
+        Rectangle {
+          id: container
+          width: Math.min(root.menuWidth, parent.width - 48)
+          height: Math.min(mainCol.implicitHeight + 32, parent.height - 48)
+          anchors.centerIn: parent
+          radius: Theme.radiusLg
+          color: Theme.bg
+          border.color: Theme.border
+          border.width: 1
+          clip: true
+          LayoutMirroring.enabled: false
+          focus: true
+          Keys.onPressed: event => root.handleKey(event)
+          MouseArea { anchors.fill: parent; onClicked: {} }
+
+          ColumnLayout {
+            id: mainCol
+            anchors.fill: parent
+            anchors.margins: 16
+            spacing: 12
+
+            ModalHeader {
+              icon: root.stage === "vms" ? "󰢹" : "󰄾"
+              title: root.stage === "vms" ? "Virtual Machines" : root.pendingVm
+              subtitle: root.stage === "vms"
+                ? (root.loading ? "loading…" : (root.query.trim() !== "" ? root.filteredVms.length + " matches in " + root.vms.length + " VMs" : root.vms.length + " VMs"))
+                : (root.pendingVmState !== "" ? root.pendingVmState + " • choose action" : "choose action")
+              showBack: root.stage === "actions"
+              backIcon: "󰦛"
+              showRefresh: true
+              onBack: root.back()
+              onRefresh: root.refresh()
+              onClose: root.close()
             }
-            Item{ Layout.fillWidth:true }
-            Rectangle{ visible: root.stage==="actions"; width:28; height:28; radius:14; color:Theme.surface; border.color:Theme.border; border.width:1; Text{ anchors.centerIn:parent; text:"󰦛"; color:Theme.fg; font.family:Theme.nerdFont; font.pixelSize:12 } MouseArea{ anchors.fill:parent; cursorShape:Qt.PointingHandCursor; onClicked: root.onBack() } }
-            Rectangle{ width:28; height:28; radius:14; color:Theme.surface; border.color:Theme.border; border.width:1; Text{ anchors.centerIn:parent; text:""; color:Theme.fg; opacity:0.6; font.family:Theme.nerdFont; font.pixelSize:11 } MouseArea{ anchors.fill:parent; cursorShape:Qt.PointingHandCursor; onClicked: root.refreshVms() } }
-            Rectangle{ width:28; height:28; radius:14; color:Theme.surface; border.color:Theme.border; border.width:1; Text{ anchors.centerIn:parent; text:""; color:Theme.fg; opacity:0.55; font.family:Theme.nerdFont; font.pixelSize:11 } MouseArea{ anchors.fill:parent; cursorShape:Qt.PointingHandCursor; onClicked: root.close() } }
-          }
-          Rectangle {
-            Layout.fillWidth:true; height:42; radius:Theme.radiusMd; color:Theme.surface; border.color: searchField.activeFocus?Qt.alpha(Theme.fg,0.40):Theme.border; border.width:1
-            RowLayout{ anchors.fill:parent; anchors.leftMargin:12; anchors.rightMargin:12; spacing:8
-              Text{ text:""; color:Theme.fg; opacity:0.55; font.family:Theme.nerdFont; font.pixelSize:14 }
-              TextInput{
-                id: searchField; Layout.fillWidth:true; color:Theme.fg; font.family:Theme.monoFont; font.pixelSize:14; focus:true; activeFocusOnTab:false
-                text: root.query
-                onTextChanged: root.query=text
-                onAccepted: root.onAccepted()
-                Keys.onPressed: event=>{
-                  if(event.key===Qt.Key_Escape){ if(root.stage==="actions") root.onBack(); else root.close(); event.accepted=true}
-                  else if(event.key===Qt.Key_Backtab){ root.move(-1); event.accepted=true}
-                  else if(event.key===Qt.Key_Tab){ if(event.modifiers & Qt.ShiftModifier) root.move(-1); else root.move(1); event.accepted=true }
-                  else if(event.key===Qt.Key_Up){ root.moveNoWrap(-1); event.accepted=true}
-                  else if(event.key===Qt.Key_Down){ root.moveNoWrap(1); event.accepted=true}
-                  else if(event.key===Qt.Key_PageUp){ root.pageMove(-1); event.accepted=true}
-                  else if(event.key===Qt.Key_PageDown){ root.pageMove(1); event.accepted=true}
-                  else if(event.key===Qt.Key_Return||event.key===Qt.Key_Enter){ root.onAccepted(); event.accepted=true}
-                  else if(event.key===Qt.Key_Backspace && text==="" && root.stage==="actions"){ root.onBack(); event.accepted=true}
+
+            SearchField {
+              id: searchField
+              icon: ""
+              placeholder: root.stage === "vms" ? "Search VM…" : "Search action…"
+              onEdited: text => root.query = text
+              onCleared: root.query = ""
+              onAccepted: root.accept()
+              onKeyPressed: event => root.handleKey(event)
+              Connections {
+                target: root
+                function onQueryChanged() {
+                  if (searchField.text !== root.query) searchField.text = root.query
                 }
-                Text{ anchors.left:parent.left; anchors.verticalCenter:parent.verticalCenter; visible: searchField.text===""; text: root.stage==="vms" ? "Search VM…" : "Search action…"; color:Theme.fg; opacity:0.45; font.family:Theme.monoFont; font.pixelSize:14 }
               }
-              Text{ visible: searchField.text!==""; text:""; color:Theme.fg; opacity:0.55; font.family:Theme.nerdFont; font.pixelSize:12; MouseArea{anchors.fill:parent; cursorShape:Qt.PointingHandCursor; onClicked:{ searchField.text=""; root.query="" } } }
             }
-          }
-          ListView{
-            id: listView; Layout.fillWidth:true; Layout.preferredHeight: { const n = root.stage==="vms" ? root.vmEntries : root.actions.length; return n * root.entryHeight + (n - 1) * root.entryGap } Layout.fillHeight:false; clip:true; boundsBehavior:Flickable.StopAtBounds; spacing: root.entryGap
-            model: root.stage==="vms" ? root.filteredVms : root.filteredActions
-            currentIndex: root.selectedIndex
-            onCurrentIndexChanged:{ root.selectedIndex=currentIndex; if(currentIndex>=0) Nav.follow(listView, currentIndex) }
-            delegate: Rectangle{
-              id: del; required property var modelData; required property int index; width:listView.width; height: root.entryHeight; radius:Theme.radiusSm; color: root.selectedIndex===index?Theme.surfaceHover:Theme.surface; border.color: root.selectedIndex===index?Qt.alpha(Theme.fg,0.33):Theme.border; border.width:1
-              RowLayout{
-                anchors.fill:parent; anchors.leftMargin:12; anchors.rightMargin:12; spacing:12
-                Rectangle{
-                  width:28; height:28; radius:6
-                  color: root.stage==="vms" ? (modelData.state==="running"?Qt.alpha(Theme.accent,0.2):Theme.bg) : Qt.alpha(Theme.accent,0.12)
-                  border.color:Theme.border; border.width:1
-                  Layout.alignment: Qt.AlignVCenter
-                  Text{ anchors.centerIn:parent; anchors.verticalCenterOffset: 0.5; text: root.stage==="vms" ? (modelData.state==="running"?"󰐥":"󰢹") : modelData.icon; color: root.stage==="vms" && modelData.state==="running" ? Theme.accent : Theme.fg; font.family:Theme.nerdFont; font.pixelSize:12 }
-                }
-                ColumnLayout{
-                  Layout.fillWidth:true; Layout.alignment: Qt.AlignVCenter; spacing:2
-                  Text{
-                    text: root.stage==="vms" ? modelData.name : modelData.label
-                    color:Theme.fg; font.family:Theme.monoFont; font.pixelSize:12; font.bold: root.selectedIndex===del.index; horizontalAlignment: Text.AlignLeft; LayoutMirroring.enabled: false
-                    elide:Text.ElideRight; Layout.fillWidth:true
-                    verticalAlignment: Text.AlignVCenter; leftPadding: 0; topPadding: 0; bottomPadding: 0
-                    lineHeight: 1.0; lineHeightMode: Text.FixedHeight
+
+            ListView {
+              id: listView
+              Layout.fillWidth: true
+              Layout.fillHeight: true
+              Layout.preferredHeight: root.listHeight
+              clip: true
+              boundsBehavior: Flickable.StopAtBounds
+              spacing: root.entryGap
+              model: root.stage === "vms" ? root.filteredVms : root.filteredActions
+              currentIndex: root.selectedIndex
+              onCurrentIndexChanged: Nav.follow(listView, currentIndex)
+
+              delegate: Rectangle {
+                id: del
+                required property var modelData
+                required property int index
+                width: listView.width
+                height: root.entryHeight
+                radius: Theme.radiusSm
+                color: root.selectedIndex === index ? Theme.surfaceHover : Theme.surface
+                border.color: root.selectedIndex === index ? Qt.alpha(Theme.fg, 0.33) : Theme.border
+                border.width: 1
+
+                RowLayout {
+                  anchors.fill: parent
+                  anchors.leftMargin: 12
+                  anchors.rightMargin: 12
+                  spacing: 12
+
+                  Rectangle {
+                    width: 28
+                    height: 28
+                    radius: 6
+                    color: root.stage !== "vms" ? Qt.alpha(Theme.accent, 0.12)
+                      : root.isActive(del.modelData.state) ? Qt.alpha(Theme.accent, 0.2) : Theme.bg
+                    border.color: Theme.border
+                    border.width: 1
+                    Layout.alignment: Qt.AlignVCenter
+                    Text {
+                      anchors.centerIn: parent
+                      text: root.stage === "vms" ? (root.isActive(del.modelData.state) ? "󰐥" : "󰢹") : del.modelData.icon
+                      color: root.stage === "vms" && root.isActive(del.modelData.state) ? Theme.accent : Theme.fg
+                      font.family: Theme.nerdFont
+                      font.pixelSize: 12
+                    }
                   }
-                  Text{
-                    text: root.stage==="vms" ? modelData.state : ""
-                    color:Theme.fg; opacity:0.5; font.family:Theme.monoFont; font.pixelSize:10
-                    visible: root.stage==="vms" && modelData.state !== ""
-                    elide:Text.ElideRight; Layout.fillWidth:true
-                    verticalAlignment: Text.AlignVCenter; lineHeight: 1.0; lineHeightMode: Text.FixedHeight
+
+                  ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
+                    spacing: 2
+                    Text {
+                      text: root.stage === "vms" ? del.modelData.name : del.modelData.label
+                      color: Theme.fg
+                      font.family: Theme.monoFont
+                      font.pixelSize: 12
+                      font.bold: root.selectedIndex === del.index
+                      horizontalAlignment: Text.AlignLeft
+                      LayoutMirroring.enabled: false
+                      elide: Text.ElideRight
+                      Layout.fillWidth: true
+                      verticalAlignment: Text.AlignVCenter
+                    }
+                    Text {
+                      visible: root.stage === "vms"
+                      text: root.stage === "vms" ? (del.modelData.state || "") : ""
+                      color: root.isActive(del.modelData.state) ? Theme.accent : Theme.fg
+                      opacity: root.isActive(del.modelData.state) ? 0.85 : 0.5
+                      font.family: Theme.monoFont
+                      font.pixelSize: 10
+                      elide: Text.ElideRight
+                      Layout.fillWidth: true
+                      verticalAlignment: Text.AlignVCenter
+                      LayoutMirroring.enabled: false
+                    }
                   }
                 }
-                Text{
-                  text: root.stage==="vms" && modelData.state==="running" ? "running" : ""
-                  color:Theme.accent; font.family:Theme.monoFont; font.pixelSize:10; font.bold:true
-                  visible: root.stage==="vms" && modelData.state==="running"
-                  Layout.alignment: Qt.AlignVCenter; verticalAlignment: Text.AlignVCenter
-                  Layout.preferredWidth: visible ? implicitWidth : 0
+
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: {
+                    if (root.selectedIndex === del.index) root.accept()
+                    else {
+                      root.selectedIndex = del.index
+                      searchField.forceActiveFocus()
+                    }
+                  }
                 }
               }
-              MouseArea{ anchors.fill:parent; hoverEnabled:true; cursorShape:Qt.PointingHandCursor; onClicked: { if (root.selectedIndex === del.index) { if (root.stage === "vms") root.chooseVm(del.index); else root.chooseAction(del.index) } else root.selectedIndex = del.index } }
-            }
-            Text{ anchors.centerIn:parent; visible: root.currentCount===0; text: root.stage==="vms" ? (root.vms.length===0?"No VMs":"No match") : "No actions"; color:Theme.fg; opacity:0.55; font.family:Theme.monoFont; font.pixelSize:13 }
-          }
-          Item{ Layout.fillHeight:true }
-          RowLayout{ Layout.alignment:Qt.AlignHCenter; spacing:8; visible: root.stage==="vms"
-            Text{
-              text: {
-                if (root.selectedVmState === "running") return "↵ Actions"
-                if (root.selectedVmState !== "") return "↵ Start & View"
-                return "↵ Select"
+
+              Text {
+                anchors.centerIn: parent
+                visible: root.currentCount === 0
+                text: root.loading ? "Loading…"
+                  : root.stage === "vms" ? (root.vms.length === 0 ? "No VMs" : "No match")
+                  : "No actions"
+                color: Theme.fg
+                opacity: 0.55
+                font.family: Theme.monoFont
+                font.pixelSize: 13
               }
-              color:Theme.fg; opacity:0.85; font.family:Theme.monoFont; font.pixelSize:10; font.bold:true
             }
-            Rectangle{ width:1; height:10; color:Theme.border; opacity:0.6 }
-            Text{ text:"Esc Close"; color:Theme.fg; opacity:0.85; font.family:Theme.monoFont; font.pixelSize:10; font.bold:true }
-            Text{ text:"•"; color:Theme.fg; opacity:0.3; font.pixelSize:10; visible: root.selectedVmState==="running" }
-            Text{ text:"running → actions"; color:Theme.accent; font.family:Theme.monoFont; font.pixelSize:9; visible: root.selectedVmState==="running" }
-            Text{ text:"•"; color:Theme.fg; opacity:0.3; font.pixelSize:10; visible: root.selectedVmState!=="" && root.selectedVmState!=="running" }
-            Text{ text:"shut off → start"; color:Theme.fg; opacity:0.6; font.family:Theme.monoFont; font.pixelSize:9; visible: root.selectedVmState!=="" && root.selectedVmState!=="running" }
+
+            KeyHints {
+              spacing: 8
+              items: [
+                {
+                  text: root.stage === "actions" ? "↵ Run"
+                        : root.selectedVmState === "" ? "↵ Select"
+                        : root.isActive(root.selectedVmState) ? "↵ Actions"
+                        : "↵ Start & View"
+                },
+                "|",
+                { text: root.stage === "actions" ? "Esc Back" : "Esc Close" },
+                { text: "|", visible: root.stage === "vms" },
+                { text: "Ctrl+R Refresh", visible: root.stage === "vms" }
+              ]
+            }
           }
-          RowLayout{ Layout.alignment:Qt.AlignHCenter; spacing:8; visible: root.stage==="actions"
-            Text{ text:"↵ Run"; color:Theme.fg; opacity:0.85; font.family:Theme.monoFont; font.pixelSize:10; font.bold:true }
-            Rectangle{ width:1; height:10; color:Theme.border; opacity:0.6 }
-            Text{ text:"Esc Back"; color:Theme.fg; opacity:0.85; font.family:Theme.monoFont; font.pixelSize:10; font.bold:true }
+
+          Component.onCompleted: if (root.visible) searchField.forceActiveFocus()
+
+          Connections {
+            target: root
+            function onVisibleChanged() {
+              if (!root.visible) return
+              searchField.text = ""
+              searchField.forceActiveFocus()
+            }
           }
         }
-        Component.onCompleted: if(root.visible) searchField.forceActiveFocus()
-        Connections{ target: root; function onVisibleChanged(){ if(root.visible){ searchField.text=""; root.query=""; searchField.forceActiveFocus() } } }
       }
     }
-  }
   }
 
   IpcHandler {

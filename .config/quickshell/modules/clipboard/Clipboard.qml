@@ -3,7 +3,7 @@ import QtQuick
 import QtQuick.Layouts
 
 import Quickshell
-import Quickshell.Hyprland
+import Quickshell.Hyprland // GlobalShortcut
 import Quickshell.Io
 import Quickshell.Wayland
 
@@ -341,23 +341,12 @@ Scope {
   // ════════════════════════════════════════════════════════════════════
   // Open / close / refresh
   // ════════════════════════════════════════════════════════════════════
-  function focusedScreen() {
-    const mon = Hyprland.focusedMonitor
-    const list = Quickshell.screens
-    if (mon) {
-      for (let i = 0; i < list.length; i++) {
-        try { if (Hyprland.monitorFor(list[i]) === mon) return list[i] } catch (e) {}
-      }
-    }
-    return list.length > 0 ? list[0] : null
-  }
-
   function toggle() { visible ? close() : open() }
 
   function open() {
     if (visible) return
     _everOpened = true
-    _screen = focusedScreen()
+    _screen = Screens.focusedScreen()
     _typed = ""
     query = ""
     _pageLimit = 2 * pageSize

@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 import QtQuick
 
 import Quickshell
-import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 
@@ -13,14 +12,17 @@ Scope {
 
   property bool enabled: false
   property bool opened: false
-  property string current: ""
-  property var history: []
-  property int repeatCount: 1
   property string notice: ""
-  property bool noticeOpen: false
   property int maxHistory: 4
   property int timeout: 1000
+  property int restarts: 0
   property string scriptPath: Quickshell.env("HOME") + "/.config/quickshell/modules/showkeys/showkeys.py"
+
+  readonly property bool showing: notice.length > 0
+
+  // Appended to in place rather than reassigned so a keystroke only touches the
+  // last row instead of rebuilding every delegate.
+  ListModel { id: history }
 
   function toggle() {
     if (enabled) { disable(); setNotice("Disabled") }
@@ -29,48 +31,52 @@ Scope {
   function enable() { enabled = true }
   function disable() {
     enabled = false
-    opened = false
-    current = ""
-    history = []
-    repeatCount = 1
+    clear()
   }
   function setNotice(text) {
     notice = text
-    noticeOpen = true
     noticeTimer.restart()
+  }
+  function clear() {
+    history.clear()
+    opened = false
   }
   function push(combo) {
     const t = String(combo || "").trim()
     if (t.length === 0)
       return
-    noticeTimer.stop()
-    noticeOpen = false
     notice = ""
-    let h = history.slice()
-    if (h.length > 0 && current === t) {
-      repeatCount += 1
-      h[h.length - 1] = { label: t, count: repeatCount }
+    restarts = 0
+
+    const n = history.count
+    const last = n > 0 ? history.get(n - 1) : null
+    if (last && last.label === t) {
+      history.setProperty(n - 1, "times", last.times + 1)
+    } else if (last && t.startsWith(last.label + " + ")) {
+      // A held modifier already showed as "CTRL"; collapse "CTRL + A" onto it.
+      history.set(n - 1, { label: t, times: 1 })
     } else {
-      repeatCount = 1
-      h.push({ label: t, count: 1 })
-      while (h.length > maxHistory)
-        h.shift()
+      history.append({ label: t, times: 1 })
+      while (history.count > maxHistory)
+        history.remove(0)
     }
-    history = h
-    current = t
     opened = true
     hideTimer.restart()
   }
-  function clear() {
-    current = ""
-    history = []
-    repeatCount = 1
-    opened = false
+
+  onEnabledChanged: {
+    restartTimer.stop()
+    if (enabled) {
+      restarts = 0
+      if (!keyProc.running) keyProc.running = true
+    } else {
+      keyProc.running = false
+    }
   }
 
   Process {
     id: keyProc
-    running: root.enabled
+    running: false
     command: ["python3", root.scriptPath]
     stdout: SplitParser {
       onRead: data => {
@@ -80,12 +86,22 @@ Scope {
       }
     }
     stderr: SplitParser {
-      onRead: data => console.warn("showkeys:", String(data || "").trim())
+      onRead: data => console.warn(String(data || "").trim())
     }
     onExited: (exitCode, exitStatus) => {
-      if (root.enabled)
-        console.warn("showkeys: daemon exited code=" + exitCode + " (in input group? check `groups | grep input`)")
+      if (!root.enabled) return
+      const delay = Math.min(60000, 2000 * Math.pow(2, Math.min(root.restarts, 5)))
+      root.restarts = Math.min(root.restarts + 1, 6)
+      console.warn("showkeys: daemon exited code=" + exitCode + " — retrying in " + Math.round(delay / 1000) + "s (in input group? check `groups | grep input`)")
+      restartTimer.interval = delay
+      restartTimer.restart()
     }
+  }
+
+  Timer {
+    id: restartTimer
+    interval: 2000
+    onTriggered: { if (root.enabled && !keyProc.running) keyProc.running = true }
   }
 
   Timer {
@@ -97,7 +113,7 @@ Scope {
   Timer {
     id: noticeTimer
     interval: 750
-    onTriggered: { root.noticeOpen = false; root.notice = "" }
+    onTriggered: root.notice = ""
   }
 
   IpcHandler {
@@ -114,14 +130,14 @@ Scope {
 
   // Gated on `enabled` so repeated keystrokes skip window-creation cost.
   LazyLoader {
-    active: root.enabled || root.noticeOpen
+    active: root.enabled || root.showing
 
     Variants {
       model: Quickshell.screens
       PanelWindow {
         required property var modelData
         screen: modelData
-        visible: (root.opened && root.history.length > 0) || root.noticeOpen
+        visible: root.showing || (root.opened && history.count > 0)
         color: "transparent"
         WlrLayershell.namespace: "quickshell-showkeys"
         WlrLayershell.layer: WlrLayer.Overlay
@@ -131,75 +147,95 @@ Scope {
         mask: Region {}
 
         Rectangle {
+          id: pill
+          readonly property int pad: 20
+          readonly property int maxWidth: parent.width - 32
           anchors.horizontalCenter: parent.horizontalCenter
           anchors.bottom: parent.bottom
           anchors.bottomMargin: 48
+          width: Math.min(maxWidth, Math.max(140, content.implicitWidth + pad * 2))
+          height: 64
           radius: Theme.radiusLg
           color: Qt.alpha(Theme.bg, 0.667)
           border.color: Qt.alpha(Theme.border, 0.75)
           border.width: 1
-          width: Math.max(140, (root.noticeOpen ? noticeRow.implicitWidth : row.implicitWidth) + 40)
-          height: 64
-          opacity: (root.opened || root.noticeOpen) ? 1 : 0
+          opacity: root.opened || root.showing ? 1 : 0
           Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
 
-          Row {
-            id: row
-            visible: !root.noticeOpen
+          // Right-aligned and clipped, so a long history loses its oldest
+          // entries off the left edge instead of the newest one.
+          Item {
+            id: viewport
             anchors.centerIn: parent
-            spacing: 10
+            width: Math.min(pill.width - pill.pad * 2, content.implicitWidth)
+            height: parent.height
+            clip: true
 
-            Repeater {
-              model: root.history
+            Row {
+              id: content
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: 10
+
               Row {
-                required property var modelData
-                required property int index
-                property bool isLast: index === root.history.length - 1
-                spacing: 4
-                Text {
-                  text: modelData.label
-                  color: isLast ? Theme.fg : Qt.alpha(Theme.fg, 0.55)
-                  font.family: Theme.monoFont
-                  font.pixelSize: 22
-                  font.bold: isLast
-                }
-                Text {
-                  visible: modelData.count > 1
-                  text: "×" + modelData.count
-                  color: Theme.accent
-                  font.family: Theme.monoFont
-                  font.pixelSize: 18
-                  font.bold: true
-                  anchors.baseline: parent.children[0].baseline
-                }
-                Text {
-                  visible: !isLast
-                  text: "▸"
-                  color: Qt.alpha(Theme.fg, 0.35)
-                  font.family: Theme.monoFont
-                  font.pixelSize: 18
+                visible: !root.showing
+                spacing: 10
+
+                Repeater {
+                  model: history
+                  Row {
+                    id: entry
+                    required property string label
+                    required property int times
+                    required property int index
+                    readonly property bool isLast: index === history.count - 1
+                    spacing: 4
+
+                    Text {
+                      id: keyText
+                      text: entry.label
+                      color: entry.isLast ? Theme.fg : Qt.alpha(Theme.fg, 0.55)
+                      font.family: Theme.monoFont
+                      font.pixelSize: 22
+                      font.bold: entry.isLast
+                    }
+                    Text {
+                      visible: entry.times > 1
+                      text: "×" + entry.times
+                      color: Theme.accent
+                      font.family: Theme.monoFont
+                      font.pixelSize: 18
+                      font.bold: true
+                      anchors.baseline: keyText.baseline
+                    }
+                    Text {
+                      visible: !entry.isLast
+                      text: "▸"
+                      color: Qt.alpha(Theme.fg, 0.35)
+                      font.family: Theme.monoFont
+                      font.pixelSize: 18
+                    }
+                  }
                 }
               }
-            }
-          }
 
-          Row {
-            id: noticeRow
-            visible: root.noticeOpen
-            anchors.centerIn: parent
-            spacing: 10
-            Text {
-              text: "󰌌"
-              color: Theme.accent
-              font.family: Theme.nerdFont
-              font.pixelSize: 24
-            }
-            Text {
-              text: root.notice
-              color: Theme.fg
-              font.family: Theme.monoFont
-              font.pixelSize: 20
-              font.bold: true
+              Row {
+                visible: root.showing
+                spacing: 10
+                Text {
+                  text: "󰌌"
+                  color: Theme.accent
+                  font.family: Theme.nerdFont
+                  font.pixelSize: 24
+                }
+                Text {
+                  text: root.notice
+                  color: Theme.fg
+                  font.family: Theme.monoFont
+                  font.pixelSize: 20
+                  font.bold: true
+                }
+              }
             }
           }
         }

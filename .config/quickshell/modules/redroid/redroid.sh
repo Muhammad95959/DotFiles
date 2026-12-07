@@ -23,8 +23,6 @@ notify() {
   if [ -n "${APP_NAME:-}" ]; then
     qs ipc call notifications dismissApp "$APP_NAME" >/dev/null 2>&1 || true
     sleep 0.1
-  fi
-  if [ -n "${APP_NAME:-}" ]; then
     notify-send -a "$APP_NAME" "$@" >/dev/null 2>&1 || true
   else
     notify-send "$@" >/dev/null 2>&1 || true
@@ -48,11 +46,26 @@ is_running() {
   return 1
 }
 
+container_exists() {
+  local name="$1"
+  docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$name" && return 0
+  sudo docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$name" && return 0
+  return 1
+}
+
+# `docker_cmd` throws stdout away, so image lookups need their own check.
+have_image() {
+  local img="$1"
+  docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -qx "$img" && return 0
+  sudo docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -qx "$img" && return 0
+  return 1
+}
+
 ensure_docker() {
   if systemctl is-active --quiet docker 2>/dev/null; then
     return 0
   fi
-  notify -t 300000 "$APP_NAME" "Starting Docker service…"
+  notify -t 300000 "${APP_NAME:-Docker}" "Starting Docker service…"
   sudo systemctl start docker >/dev/null 2>&1 || return 1
   return 0
 }
@@ -79,21 +92,14 @@ load_size() {
 }
 
 wait_boot() {
-  local v="$1" port="$2" name="$3" tries=0
+  local port="$1" name="$2" tries=0
   until timeout 5 adb connect "localhost:$port" >/dev/null 2>&1 &&
     [ "$(timeout 5 adb -s "localhost:$port" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; do
     reset_fsverity
-    if ! is_running "$name"; then
-      return 1
-    fi
+    is_running "$name" || return 1
     tries=$((tries + 1))
-    if [ "$tries" -gt 60 ]; then
-      return 1
-    fi
+    [ "$tries" -gt 60 ] && return 1
     sleep 2
-    if ! is_running "$name"; then
-      return 1
-    fi
   done
   return 0
 }
@@ -101,8 +107,7 @@ wait_boot() {
 apply_size() {
   local port="$1" w="$2" h="$3" d="$4"
   adb connect "localhost:$port" >/dev/null 2>&1 || true
-  adb -s "localhost:$port" shell wm size "${w}x${h}" >/dev/null 2>&1 || true
-  adb -s "localhost:$port" shell wm density "$d" >/dev/null 2>&1 || true
+  adb -s "localhost:$port" shell "wm size ${w}x${h}; wm density $d" >/dev/null 2>&1 || true
 }
 
 open_scrcpy() {
@@ -114,6 +119,32 @@ open_scrcpy() {
   setsid scrcpy -s "localhost:$port" \
     --no-audio --hwdec=disabled --max-fps=60 -b 16M >/dev/null 2>&1 &
   return 0
+}
+
+# ── Shared helpers ───────────────────────────────────────────────────
+# Open a detached kitty window that keeps its output until Enter is pressed.
+spawn_term() {
+  setsid kitty --title "$1" sh -c \
+    "$2; echo; echo '[ended — press Enter]'; read -r _" >/dev/null 2>&1 &
+}
+
+# Save an adb screencap and report it; label names the file, app the toast.
+capture_screenshot() {
+  local serial="$1" label="$2" app="$3" file
+  mkdir -p "$HOME/Pictures"
+  file="$HOME/Pictures/${label}-$(date +%Y%m%d-%H%M%S).png"
+  if adb -s "$serial" exec-out screencap -p >"$file" 2>/dev/null && [ -s "$file" ]; then
+    notify -t 4000 -i "$file" "$app" "Screenshot saved: $file"
+  else
+    rm -f "$file"
+    notify -t 3000 -u critical "$app" "Screenshot failed"
+  fi
+}
+
+copy_addr() {
+  local text="$1" app="$2"
+  printf '%s' "$text" | wl-copy 2>/dev/null || true
+  notify -t 2000 "$app" "Copied $text"
 }
 
 # ── Waydroid ─────────────────────────────────────────────────────────
@@ -273,18 +304,15 @@ waydroid_copy() {
     notify -t 3000 "Waydroid" "Session not running"
     return 1
   fi
-  printf '%s:5555' "$ip" | wl-copy 2>/dev/null || true
-  notify -t 2000 "Waydroid" "Copied $ip:5555"
+  copy_addr "$ip:5555" Waydroid
 }
 
 waydroid_logs() {
   APP_NAME="Waydroid"
   if waydroid_session_running; then
-    setsid kitty --title "waydroid logcat" sh -c \
-      "sudo waydroid logcat; echo; echo '[logcat ended — press Enter]'; read -r _" >/dev/null 2>&1 &
+    spawn_term "waydroid logcat" "sudo waydroid logcat"
   else
-    setsid kitty --title "waydroid log" sh -c \
-      "sudo tail -n 200 -f '$WAYDROID_LOG'; echo; echo '[log stream ended — press Enter]'; read -r _" >/dev/null 2>&1 &
+    spawn_term "waydroid log" "sudo tail -n 200 -f '$WAYDROID_LOG'"
   fi
 }
 
@@ -294,13 +322,12 @@ waydroid_shell() {
     notify -t 3000 "Waydroid" "Session not running"
     return 1
   fi
-  setsid kitty --title "waydroid shell" sh -c \
-    "sudo waydroid shell; echo; echo '[shell ended — press Enter]'; read -r _" >/dev/null 2>&1 &
+  spawn_term "waydroid shell" "sudo waydroid shell"
 }
 
 waydroid_screenshot() {
   APP_NAME="Waydroid"
-  local ip file
+  local ip
   if ! waydroid_session_running; then
     notify -t 3000 "Waydroid" "Session not running"
     return 1
@@ -310,15 +337,8 @@ waydroid_screenshot() {
     notify -u critical "Waydroid" "No session IP"
     return 1
   fi
-  mkdir -p "$HOME/Pictures"
-  file="$HOME/Pictures/waydroid-$(date +%Y%m%d-%H%M%S).png"
   adb connect "$ip:5555" >/dev/null 2>&1 || true
-  if adb -s "$ip:5555" exec-out screencap -p >"$file" 2>/dev/null && [ -s "$file" ]; then
-    notify -t 4000 -i "$file" "Waydroid" "Screenshot saved: $file"
-  else
-    rm -f "$file"
-    notify -t 3000 -u critical "Waydroid" "Screenshot failed"
-  fi
+  capture_screenshot "$ip:5555" waydroid Waydroid
 }
 
 # ── Emulators (AVDs) ─────────────────────────────────────────────────
@@ -372,12 +392,17 @@ cmd_emulators() {
   android emulator list --long 2>/dev/null | awk '
     NR > 1 && NF {
       name = ""; api = ""; state = "stopped"; serial = ""
-      for (i = 2; i <= NF; i++) {
-        if ($i ~ /^android-/) { api = $i; continue }
-        if ($i == "Online") { state = "running"; continue }
-        if ($i == "Offline") { continue }
-        if ($i ~ /^emulator-/) { serial = $i; continue }
+      # Columns: AVD ID, AVD Name, API Level, Status, Serial. Stop the name at
+      # the API/status/serial column so unknown status words cannot leak in.
+      i = 2
+      while (i <= NF && $i !~ /^android-/ && $i != "Online" && $i != "Offline" && $i !~ /^emulator-/) {
         name = (name == "" ? $i : name " " $i)
+        i++
+      }
+      if (i <= NF && $i ~ /^android-/) { api = $i; i++ }
+      for (; i <= NF; i++) {
+        if ($i == "Online") state = "running"
+        else if ($i ~ /^emulator-/) serial = $i
       }
       print $1 "\t" name "\t" api "\t" state "\t" serial
     }' | while IFS=$'\t' read -r id name api state serial; do
@@ -438,17 +463,16 @@ emu_start() {
   fi
 
   notify -t 300000 "$APP_NAME" "Booting…"
-  local args=(emulator start)
+  local args=(emulator start) pid i
   [ "$cold" = "cold" ] && args+=(--cold)
   args+=("$avd")
   log "emu $avd: android ${args[*]}"
   QT_QPA_PLATFORM=xcb setsid android "${args[@]}" >>"$STATE_DIR/emu-$avd.log" 2>&1 &
-
-  for i in $(seq 1 180); do
-    sleep 2
-    serial="$(emu_serial "$avd")"
-    [ -n "$serial" ] && break
-  done
+  pid=$!
+  # The CLI only exits once the device has started, so one wait is far cheaper
+  # than polling `android emulator list` (over a second per call) for minutes.
+  wait "$pid" || true
+  serial="$(emu_serial "$avd")"
   if [ -z "$serial" ]; then
     log "emu $avd: boot timed out"
     notify -u critical "$APP_NAME" "Boot timed out — see $STATE_DIR/emu-$avd.log"
@@ -531,11 +555,10 @@ emu_logs() {
   APP_NAME="Emulator $avd"
   serial="$(emu_serial "$avd")"
   if [ -n "$serial" ]; then
-    setsid kitty --title "emulator $avd logcat" sh -c \
-      "adb -s '$serial' logcat; echo; echo '[logcat ended — press Enter]'; read -r _" >/dev/null 2>&1 &
+    spawn_term "emulator $avd logcat" "adb -s '$serial' logcat"
   else
-    setsid kitty --title "emulator $avd log" sh -c \
-      "tail -n 200 -f '$HOME/.android/$avd/emulator.log' '$STATE_DIR/emu-$avd.log'; echo; echo '[log ended — press Enter]'; read -r _" >/dev/null 2>&1 &
+    spawn_term "emulator $avd log" \
+      "tail -n 200 -f '$HOME/.android/$avd/emulator.log' '$STATE_DIR/emu-$avd.log'"
   fi
 }
 
@@ -547,26 +570,18 @@ emu_shell() {
     notify -t 3000 "$APP_NAME" "Not running"
     return 1
   fi
-  setsid kitty --title "emulator $avd shell" sh -c \
-    "adb -s '$serial' shell; echo; echo '[adb shell ended — press Enter]'; read -r _" >/dev/null 2>&1 &
+  spawn_term "emulator $avd shell" "adb -s '$serial' shell"
 }
 
 emu_screenshot() {
-  local avd="$1" serial file
+  local avd="$1" serial
   APP_NAME="Emulator $avd"
   serial="$(emu_serial "$avd")"
   if [ -z "$serial" ]; then
     notify -t 3000 "$APP_NAME" "Not running"
     return 1
   fi
-  mkdir -p "$HOME/Pictures"
-  file="$HOME/Pictures/emulator-${avd}-$(date +%Y%m%d-%H%M%S).png"
-  if adb -s "$serial" exec-out screencap -p >"$file" 2>/dev/null && [ -s "$file" ]; then
-    notify -t 4000 -i "$file" "$APP_NAME" "Screenshot saved: $file"
-  else
-    rm -f "$file"
-    notify -t 3000 -u critical "$APP_NAME" "Screenshot failed"
-  fi
+  capture_screenshot "$serial" "emulator-$avd" "$APP_NAME"
 }
 
 emu_copy() {
@@ -577,8 +592,7 @@ emu_copy() {
     notify -t 3000 "$APP_NAME" "Not running"
     return 1
   fi
-  printf '%s' "$serial" | wl-copy 2>/dev/null || true
-  notify -t 2000 "$APP_NAME" "Copied $serial"
+  copy_addr "$serial" "$APP_NAME"
 }
 
 # Kill a hung emulator: polite `adb emu kill` first, SIGTERM as fallback.
@@ -672,8 +686,7 @@ cmd_doctor() {
     echo "-- redroid log --"
     tail -30 "$LOG_FILE" 2>/dev/null
   } >"$out" 2>&1
-  setsid kitty --title "redroid doctor" sh -c \
-    "cat '$out'; echo; echo '[report saved: $out — press Enter]'; read -r _" >/dev/null 2>&1 &
+  spawn_term "redroid doctor" "cat '$out'"
   notify -t 4000 "Redroid" "Doctor report: $out"
 }
 
@@ -681,7 +694,7 @@ cmd_start() {
   local v="$1" w="$2" h="$3" d="$4"
   local image="${REDROID_IMAGE:-}"
   if [ -z "$image" ]; then
-    if [ "$v" = "15" ] && docker_cmd images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -qx 'redroid15-patched:v1'; then
+    if [ "$v" = "15" ] && have_image 'redroid15-patched:v1'; then
       image="redroid15-patched:v1"
     elif [ "$v" = "8" ]; then
       image="redroid/redroid:8.1.0-latest"
@@ -706,46 +719,36 @@ cmd_start() {
   if is_running "$name"; then
     notify -t 300000 "Redroid $v" "Applying ${w}x${h} @ ${d} dpi…"
     apply_size "$port" "$w" "$h" "$d"
-  elif docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$name" || \
-       sudo docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$name"; then
-    notify -t 300000 "Redroid $v" "Starting existing container ${w}x${h} @ ${d} dpi…"
-    log "start $v: docker start $name on $port (${w}x${h}@${d})"
-    docker_cmd start "$name" >/dev/null 2>&1 || {
-      notify -u critical "Redroid $v" "Failed to start container (see log)"
-      log "start $v: docker start failed"
-      exit 1
-    }
-
-    if ! wait_boot "$v" "$port" "$name"; then
-      if is_running "$name"; then
-        notify -u critical "Redroid $v" "Boot timed out. Check: docker logs $name"
-        log "start $v: boot timed out"
-      else
-        notify -t 3000 "Redroid $v" "Stopped"
-        log "start $v: aborted by user"
-      fi
-      exit 1
-    fi
   else
-    notify -t 300000 "Redroid $v" "Booting ${w}x${h} @ ${d} dpi…"
-    log "start $v: docker run $name on $port (${w}x${h}@${d})"
-    docker_cmd run -d --rm --privileged --name "$name" \
-      -v "${name}-data:/data" \
-      -p "$port:5555" \
-      "$image" \
-      androidboot.redroid_gpu_mode=host \
-      androidboot.redroid_gpu_node=/dev/dri/renderD128 \
-      androidboot.redroid_fps=60 \
-      androidboot.use_memfd=1 \
-      androidboot.redroid_width="$w" \
-      androidboot.redroid_height="$h" \
-      androidboot.redroid_dpi="$d" >/dev/null 2>&1 || {
-      notify -u critical "Redroid $v" "Failed to start container (see log)"
-      log "start $v: docker run failed"
-      exit 1
-    }
+    if container_exists "$name"; then
+      notify -t 300000 "Redroid $v" "Starting existing container ${w}x${h} @ ${d} dpi…"
+      log "start $v: docker start $name on $port (${w}x${h}@${d})"
+      docker_cmd start "$name" >/dev/null 2>&1 || {
+        notify -u critical "Redroid $v" "Failed to start container (see log)"
+        log "start $v: docker start failed"
+        exit 1
+      }
+    else
+      notify -t 300000 "Redroid $v" "Booting ${w}x${h} @ ${d} dpi…"
+      log "start $v: docker run $name on $port (${w}x${h}@${d})"
+      docker_cmd run -d --rm --privileged --name "$name" \
+        -v "${name}-data:/data" \
+        -p "$port:5555" \
+        "$image" \
+        androidboot.redroid_gpu_mode=host \
+        androidboot.redroid_gpu_node=/dev/dri/renderD128 \
+        androidboot.redroid_fps=60 \
+        androidboot.use_memfd=1 \
+        androidboot.redroid_width="$w" \
+        androidboot.redroid_height="$h" \
+        androidboot.redroid_dpi="$d" >/dev/null 2>&1 || {
+        notify -u critical "Redroid $v" "Failed to start container (see log)"
+        log "start $v: docker run failed"
+        exit 1
+      }
+    fi
 
-    if ! wait_boot "$v" "$port" "$name"; then
+    if ! wait_boot "$port" "$name"; then
       if is_running "$name"; then
         notify -u critical "Redroid $v" "Boot timed out. Check: docker logs $name"
         log "start $v: boot timed out"
@@ -791,7 +794,6 @@ cmd_resize() {
   APP_NAME="Redroid $v"
   name="$(name_for "$v")"
   port="$(port_for "$v")"
-  APP_NAME="Redroid $v"
   notify -t 300000 "$APP_NAME" "Resizing…"
 
   if ! is_running "$name"; then
@@ -815,8 +817,7 @@ cmd_size_reset() {
     return 1
   fi
   adb connect "localhost:$port" >/dev/null 2>&1 || true
-  adb -s "localhost:$port" shell wm size reset >/dev/null 2>&1 || true
-  adb -s "localhost:$port" shell wm density reset >/dev/null 2>&1 || true
+  adb -s "localhost:$port" shell "wm size reset; wm density reset" >/dev/null 2>&1 || true
   rm -f "$STATE_DIR/last-size-$v"
   notify -t 2000 "Redroid $v" "Screen size reset"
 }
@@ -860,42 +861,31 @@ cmd_restart() {
 cmd_logs() {
   local v="$1" name
   name="$(name_for "$v")"
-  if ! docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$name" && \
-     ! sudo docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$name"; then
+  if ! container_exists "$name"; then
     notify -t 3000 "Redroid $v" "Not running"
     return 1
   fi
-  setsid kitty --title "redroid$v logs" sh -c \
-    "docker logs -f '$name' 2>/dev/null || sudo docker logs -f '$name'; echo; echo '[log stream ended]'; read -r _" >/dev/null 2>&1 &
+  spawn_term "redroid$v logs" "docker logs -f '$name' 2>/dev/null || sudo docker logs -f '$name'"
 }
 
 cmd_shell() {
   local v="$1" port
   port="$(port_for "$v")"
-  setsid kitty --title "redroid$v shell" sh -c \
-    "adb -s 'localhost:$port' shell; echo; echo '[adb shell ended — press Enter]'; read -r _" >/dev/null 2>&1 &
+  spawn_term "redroid$v shell" "adb -s 'localhost:$port' shell"
 }
 
 cmd_screenshot() {
-  local v="$1" port file
+  local v="$1" port
   APP_NAME="Redroid $v"
   port="$(port_for "$v")"
-  mkdir -p "$HOME/Pictures"
-  file="$HOME/Pictures/redroid${v}-$(date +%Y%m%d-%H%M%S).png"
-  if adb -s "localhost:$port" exec-out screencap -p >"$file" 2>/dev/null && [ -s "$file" ]; then
-    notify -t 4000 -i "$file" "Redroid $v" "Screenshot saved: $file"
-  else
-    rm -f "$file"
-    notify -t 3000 -u critical "Redroid $v" "Screenshot failed"
-  fi
+  capture_screenshot "localhost:$port" "redroid$v" "Redroid $v"
 }
 
 cmd_copy() {
   local v="$1" port
   APP_NAME="Redroid $v"
   port="$(port_for "$v")"
-  printf 'localhost:%s' "$port" | wl-copy 2>/dev/null || true
-  notify -t 2000 "Redroid $v" "Copied localhost:$port"
+  copy_addr "localhost:$port" "Redroid $v"
 }
 
 cmd_kill() {
@@ -958,13 +948,13 @@ commands:
   restart <v> [w h d]     restart (uses last size when omitted)
   logs <v>                follow container logs
   shell <v>               open adb shell
-  screenshot <v>          save a screenshot to /tmp
+  screenshot <v>          save a screenshot to ~/Pictures
   copy <v>                copy localhost:<port>
   kill <v>                docker kill
   clear <v>               remove container and data volume
   status [v…]             print running/stopped per version
   waydroid [action]       Waydroid control: start|open|stop|restart|logs|shell|copy|screenshot|doctor
-  emulators               list AVDs (tab-separated: id, name, api, state, serial, size, presets)
+  emulators               list AVDs (tab-separated: id, name, api, state, serial, width, height, density, presets)
   emu <action> <avd>      AVD control: start|cold|open|stop|restart|kill|resize <idx>|presets|logs|shell|screenshot|copy|doctor
   doctor                  write binder/net/docker diagnostics to a report
 EOF

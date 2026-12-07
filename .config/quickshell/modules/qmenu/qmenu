@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # qs qmenu — quickshell menu
-# Usage: echo -e "a\nb" | qmenu -p "Prompt:" [--style Default]
-# Reads stdin lines, shows quickshell qmenu, prints selected line to stdout.
+# Usage: printf '%s\n' a b | qmenu -p "Prompt:" [--style Default]
+# Reads stdin lines, shows quickshell qmenu, prints the selected line to stdout.
 
 set -euo pipefail
 
 prompt=""
+placeholder=""
+placeholder_set=0
 style="Default"
 
 show_help() {
@@ -13,19 +15,20 @@ show_help() {
 Usage: qmenu [OPTIONS]
   Reads lines from stdin, shows quickshell qmenu, prints selected line to stdout.
 
-  echo -e "a\nb\nc" | qmenu -p "Prompt:" --style Default
+  printf '%s\n' a b c | qmenu -p "Prompt:" --style Default
   quickshell ipc call qmenu openWith '["a","b"]' "Prompt:"
 
 Options:
   -p <prompt>              Prompt/header title (default: empty)
-  --placeholder <text>     Placeholder text for the input field (default: none)
-  --style, -s <name>       QML style to use (default: Default) — corresponds to styles/<name>.qml
+  --placeholder, -P <text> Placeholder text for the input field (default: none)
+  --style, -s <name>       QML style to use (default: Default) — styles/<name>.qml
   -h, --help               Show this help and exit
 
+Exit status: 0 on selection, 1 on cancel/timeout.
+
 Examples:
-  echo -e "Firefox\nKitty" | qmenu -p "Launch:"
-  echo -e "a\nb" | qmenu --style Oneliner -p "Pick one"
-  printf "one\ntwo\n" | qmenu -p "Select:"
+  printf '%s\n' Firefox Kitty | qmenu -p "Launch:"
+  printf '%s\n' a b | qmenu --style Oneliner -p "Pick one"
 
 IPC (quickshell):
   quickshell ipc call qmenu open
@@ -36,14 +39,11 @@ IPC (quickshell):
   quickshell ipc call qmenu setStyle "Default"
   quickshell ipc call qmenu openWith '["a","b"]' "Prompt:"
   quickshell ipc call qmenu getResult
+  quickshell ipc wait qmenu result
   quickshell ipc call qmenu clearResult
 EOF
 }
 
-placeholder=""
-placeholder_set=0
-
-# Parse args
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help)
@@ -63,93 +63,62 @@ while [[ $# -gt 0 ]]; do
       style="${2:-Default}"; shift 2 ;;
     -*)
       echo "qmenu: unknown option: $1" >&2
-      show_help >&2
       exit 1 ;;
     *)
       echo "qmenu: unknown argument: $1" >&2
-      show_help >&2
       exit 1 ;;
   esac
 done
 
-# Read stdin — hyprminimizer pipes window list, also supports echo | qmenu
-if [[ -t 0 ]]; then
-  # no stdin (tty) — could be called with args as items, not used for hyprminimizer
-  lines=()
-else
+command -v quickshell >/dev/null 2>&1 || { echo "qmenu: quickshell not found" >&2; exit 1; }
+command -v jq >/dev/null 2>&1 || { echo "qmenu: jq not found" >&2; exit 1; }
+
+# Read stdin lines. Empty input is allowed: the menu then acts as a
+# free-text prompt and prints whatever was typed.
+lines=()
+if [[ ! -t 0 ]]; then
   mapfile -t lines || true
 fi
 
-# Convert lines to JSON array of objects {label: line}
-# Empty input is allowed so qmenu can be used as a free-text prompt.
 if [[ ${#lines[@]} -eq 0 ]]; then
   json="[]"
 else
-  # Keep original line as label, preserve exact string (including spaces)
   json=$(printf '%s\n' "${lines[@]}" | jq -R . | jq -s -c .)
-  if [[ -z "$json" || "$json" == "null" ]]; then
-    json="[]"
-  fi
 fi
 
-# Encode json as JSON string for quickshell ipc (needs jq -Rs)
-enc=$(printf '%s' "$json" | jq -Rs .)
+# Subscribe before opening: the menu emits `result` once, so a listener that
+# starts late would miss it and hang. This also replaces polling getResult
+# (which spawned ~20 processes per second while the menu was open).
+coproc QMENU_LISTEN { quickshell ipc listen qmenu result 2>/dev/null; }
+listener_pid=$QMENU_LISTEN_PID
+trap 'kill "$listener_pid" 2>/dev/null || true' EXIT
 
-# Prompt handling — hyprminimizer uses -p "Restore window:"
-# Pass prompt as JSON string for second arg
-prompt_enc=$(printf '%s' "$prompt" | jq -Rs .)
-
-# Ensure quickshell is running
-if ! command -v quickshell >/dev/null 2>&1; then
-  echo "quickshell not found" >&2
+if ! quickshell ipc call qmenu clearResult >/dev/null 2>&1; then
+  echo "qmenu: quickshell qmenu IPC target unavailable (is the shell running?)" >&2
   exit 1
 fi
 
-# Clear previous result and set style (Default, Oneliner, etc.)
-quickshell ipc call qmenu clearResult >/dev/null 2>&1 || true
-# --style selects which QML style to show (styles/Default.qml, Oneliner.qml...)
-if [[ -n "$style" ]]; then
-  style_enc=$(printf '%s' "$style" | jq -Rs .)
-  quickshell ipc call qmenu setStyle "$style_enc" >/dev/null 2>&1 || quickshell ipc call qmenu setStyle "$style" >/dev/null 2>&1 || true
-fi
-
-# Optional placeholder text for the input field
+quickshell ipc call qmenu setStyle "$(printf '%s' "$style" | jq -Rs .)" >/dev/null 2>&1 || true
 if (( placeholder_set )); then
   quickshell ipc call qmenu setPlaceholder "$placeholder" >/dev/null 2>&1 || true
 fi
 
-# Open qmenu with items and prompt
-# openWith expects (json_string, prompt_string) both as JSON strings
-# We pass enc and prompt_enc which are JSON-encoded
-quickshell ipc call qmenu openWith "$enc" "$prompt_enc" >/dev/null 2>&1 || {
-  # Fallback: try without encoding if version expects raw
-  quickshell ipc call qmenu openWith "$json" "$prompt" >/dev/null 2>&1 || true
-}
+# openWith takes both arguments JSON-encoded.
+out=$(quickshell ipc call qmenu openWith \
+  "$(printf '%s' "$json" | jq -Rs .)" \
+  "$(printf '%s' "$prompt" | jq -Rs .)" 2>&1) || out="ipc call failed"
+case "$out" in
+  ok*) ;;
+  *) echo "qmenu: could not open menu: $out" >&2; exit 1 ;;
+esac
 
-# Poll for result — qmenu sets _resultState to ok/cancel
-# Poll every 50ms, timeout after 60s (hyprminimizer expects quick return)
-# ticks of 50ms; 1200 ticks = 60s
-elapsed=0
-while true; do
-  raw=$(quickshell ipc call qmenu getResult 2>/dev/null || echo "__PENDING__")
-  # quickshell returns raw string without JSON quotes; getResult returns __PENDING__ / __CANCELLED__ / label
-  # If raw is quoted JSON string (e.g., "\"label\""), unwrap with jq
-  # Try to interpret as JSON string first
-  val=$(printf '%s' "$raw" | jq -r . 2>/dev/null || printf '%s' "$raw")
-  # If val is literal "__PENDING__", keep polling
-  if [[ "$val" == "__PENDING__" ]]; then
-    sleep 0.05
-    elapsed=$((elapsed + 1))
-    # timeout after 60s to avoid hang if quickshell dies
-    if (( elapsed > 1200 )); then
-      exit 1
-    fi
-    continue
-  elif [[ "$val" == "__CANCELLED__" ]]; then
-    exit 1
-  else
-    # Success — print selected line exactly as it was in input
-    printf '%s\n' "$val"
-    exit 0
-  fi
-done
+if ! read -r -t 60 -u "${QMENU_LISTEN[0]}" result; then
+  echo "qmenu: no selection (cancelled or timed out)" >&2
+  exit 1
+fi
+
+if [[ "$result" == "__CANCELLED__" ]]; then
+  exit 1
+fi
+
+printf '%s\n' "$result"

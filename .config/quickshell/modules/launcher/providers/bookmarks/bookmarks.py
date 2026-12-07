@@ -30,11 +30,15 @@ def chromium_bookmarks():
         (".config/Helium", "helium"),
         (".config/helium-browser", "helium"),
     ]
-    profiles = ["Default/Bookmarks", "Profile 1/Bookmarks", "Profile 2/Bookmarks"]
     for base, src in bases:
-        for prof in profiles:
-            rel = base + "/" + prof
-            p = os.path.join(home, rel)
+        base_dir = os.path.join(home, base)
+        if not os.path.isdir(base_dir):
+            continue
+        # Default plus every "Profile N"; users with more than three profiles
+        # would otherwise silently lose bookmarks.
+        profiles = [os.path.join(base_dir, "Default", "Bookmarks")]
+        profiles += sorted(glob.glob(os.path.join(base_dir, "Profile *", "Bookmarks")))
+        for p in profiles:
             if not os.path.isfile(p):
                 continue
             try:
@@ -52,10 +56,10 @@ def chromium_bookmarks():
 def firefox_bookmarks(limit=2000):
     out = []
     home = os.path.expanduser("~")
+    # `*.default*` already covers `*.default-release`; one pattern per install
+    # root is enough, so each places.sqlite is copied and queried once.
     for pat in [".mozilla/firefox/*.default*/places.sqlite",
-                ".mozilla/firefox/*.default-release/places.sqlite",
                 ".config/mozilla/firefox/*.default*/places.sqlite",
-                ".config/mozilla/firefox/*.default-release/places.sqlite",
                 "snap/firefox/common/.mozilla/firefox/*.default*/places.sqlite",
                 ".var/app/org.mozilla.firefox/.mozilla/firefox/*.default*/places.sqlite"]:
         for db in glob.glob(os.path.join(home, pat)):

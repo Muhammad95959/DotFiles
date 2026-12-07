@@ -65,6 +65,54 @@ QtObject {
   function last(n) { return n > 0 ? n - 1 : 0 }
   function at(n, i) { return n <= 0 ? 0 : Math.max(0, Math.min(i, n - 1)) }
 
+  // Case-insensitive, whitespace-tokenized search used by the pickers.
+  function matches(query, hay) {
+    const q = String(query === undefined || query === null ? "" : query).toLowerCase().trim()
+    if (q === "")
+      return true
+    const h = String(hay === undefined || hay === null ? "" : hay).toLowerCase()
+    const toks = q.split(/\s+/)
+    for (let i = 0; i < toks.length; i++)
+      if (!h.includes(toks[i]))
+        return false
+    return true
+  }
+
+  // Maps a navigation key to the next index, or -1 when the key is not a
+  // navigation key. `cols` 1 means a plain vertical list. Tab/Backtab wrap;
+  // arrows clamp exactly like the pickers do. Left/Right/Home/End stay with a
+  // focused text field in a plain list and only drive 2D grids.
+  function keyIndex(event, n, i, cols, rows) {
+    if (!event || n <= 0)
+      return -1
+    const c = Math.max(1, Math.floor(cols || 1))
+    const r = Math.max(1, Math.floor(rows || 1))
+    switch (event.key) {
+    case Qt.Key_Tab:
+      return wrap(n, i, (event.modifiers & Qt.ShiftModifier) ? -1 : 1)
+    case Qt.Key_Backtab:
+      return wrap(n, i, -1)
+    case Qt.Key_Left:
+      return c > 1 ? row(n, i, c, -1) : -1
+    case Qt.Key_Right:
+      return c > 1 ? row(n, i, c, 1) : -1
+    case Qt.Key_Up:
+      return c > 1 ? column(n, i, c, -1) : clamp(n, i, -1)
+    case Qt.Key_Down:
+      return c > 1 ? column(n, i, c, 1) : clamp(n, i, 1)
+    case Qt.Key_Home:
+      return c > 1 ? first(n) : -1
+    case Qt.Key_End:
+      return c > 1 ? last(n) : -1
+    case Qt.Key_PageUp:
+      return page(n, i, c, r, -1)
+    case Qt.Key_PageDown:
+      return page(n, i, c, r, 1)
+    default:
+      return -1
+    }
+  }
+
   // First item on the page that holds `i`. `cols` 1 is a plain list.
   function pageStart(i, cols, rows) {
     const size = Math.max(1, Math.floor(cols)) * Math.max(1, Math.floor(rows))

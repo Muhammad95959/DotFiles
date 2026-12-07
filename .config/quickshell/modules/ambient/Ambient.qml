@@ -6,7 +6,7 @@ import QtMultimedia
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
-import Quickshell.Wayland
+import Quickshell.Services.Mpris
 
 import "../common"
 
@@ -21,11 +21,24 @@ Scope {
   property bool autoPause: true
   property string lastError: ""
   property bool pathOk: true
+  // Text currently in the file field; committed when the dialog closes.
+  property string _pathDraft: ""
+  property var _pausedKeys: []
 
   property bool visible: false
   function toggle() { visible ? close() : open() }
-  function open() { visible = true }
-  function close() { visible = false }
+  function open() { _pathDraft = filePath; visible = true }
+  function close() {
+    if (visible && _pathDraft !== filePath) _setFile(_pathDraft)
+    visible = false
+    if (saveTimer.running) _saveNow()
+  }
+
+  readonly property bool _broken: !pathOk && filePath !== ""
+  // Gates MediaPlayer creation and audio polling so disabled ambient costs nothing.
+  readonly property bool _audioActive: enabled && filePath !== ""
+  // Function, not a binding: change handlers need the live value, not a cached one.
+  function _wantPolling() { return enabled && autoPause }
 
   readonly property string status: {
     if (!enabled) return "off"
@@ -34,43 +47,53 @@ Scope {
     return "playing"
   }
 
-  // Gates MediaPlayer creation and audio polling so disabled ambient costs nothing at startup.
-  readonly property bool _audioActive: enabled && filePath !== ""
+  function _clamp01(v) { return isFinite(v) ? Math.max(0, Math.min(1, v)) : 0 }
+  function _appKey(s) { return String(s || "").split(/[._]/)[0].toLowerCase() }
 
-  function _paste() {
-    pasteProc.running = true
-  }
-  Process {
-    id: pasteProc
-    command: ["sh", "-c", "wl-paste 2>/dev/null | head -c 2048"]
-    stdout: StdioCollector { waitForEnd: true; onStreamFinished: {
-      const p = String(text || "").trim()
-      if (p) root._setFile(p)
-    }}
-  }
+  // ── Persistence ────────────────────────────────────────────────────
+  function _save() { saveTimer.restart() }
 
-  function _save() {
-    const payload = JSON.stringify({
+  function _saveNow() {
+    saveTimer.stop()
+    stateFile.setText(JSON.stringify({
       enabled: enabled,
       filePath: filePath,
       volume: volume,
       autoPause: autoPause
-    })
-    Quickshell.execDetached(["sh", "-c", "cat > ~/.config/quickshell/ambient.json <<'EOF'\n" + payload + "\nEOF\n"])
+    }))
+  }
+
+  function _applyState(raw) {
+    try {
+      const d = JSON.parse(String(raw || "{}"))
+      if (typeof d.enabled === "boolean") enabled = d.enabled
+      if (typeof d.filePath === "string") filePath = d.filePath
+      if (typeof d.volume === "number") volume = _clamp01(d.volume)
+      if (typeof d.autoPause === "boolean") autoPause = d.autoPause
+    } catch (e) {}
   }
 
   function _load() {
-    loadProc.running = true
+    if (!stateFile.loaded) stateFile.waitForJob()
+    if (stateFile.loaded) {
+      _applyState(stateFile.text())
+      return
+    }
+    if (!legacyState.loaded) legacyState.waitForJob()
+    if (legacyState.loaded) {
+      _applyState(legacyState.text())
+      _saveNow()
+    }
   }
 
+  // ── File / volume ──────────────────────────────────────────────────
   function _setFile(p) {
-    if (p === filePath) return
+    p = String(p || "").trim()
+    if (p === filePath) { statCheckTimer.restart(); return }
     lastError = ""
-    filePath = p // onFilePathChanged stops playback, sets source and re-applies
+    filePath = p // onFilePathChanged reloads the source and re-checks the path
     _save()
   }
-
-  function _clamp01(v) { return Math.max(0, Math.min(1, v)) }
 
   function _setVolume(v) {
     volume = _clamp01(v)
@@ -80,27 +103,35 @@ Scope {
   function _normalize(p) {
     if (!p) return ""
     let s = p
-    if (s.startsWith("~/")) s = Quickshell.env("HOME") + s.substring(1)
+    const home = Quickshell.env("HOME")
+    if (s.startsWith("~/")) s = home + s.substring(1)
+    else if (s.charAt(0) !== "/" && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s)) s = home + "/" + s
     if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s)) return s
     // Percent-encode path segments so QUrl resolves spaces/unicode correctly.
-    const encoded = s.split("/").map(encodeURIComponent).join("/")
-    return "file://" + encoded
+    return "file://" + s.split("/").map(encodeURIComponent).join("/")
   }
 
+  // ── Playback ───────────────────────────────────────────────────────
   // Lazy MediaPlayer child; the inner id is not visible under ComponentBehavior: Bound.
   function _player() { return audioLoader.item }
+
   function _applyPlayback() {
     const p = _player()
     if (!p) return
     if (enabled && filePath !== "" && !otherPlaying) {
-      if (p.playbackState !== MediaPlayer.PlayingState) {
-        p.play()
-      }
-    } else {
-      if (p.playbackState === MediaPlayer.PlayingState) {
-        p.pause()
-      }
+      if (p.playbackState !== MediaPlayer.PlayingState) p.play()
+    } else if (p.playbackState === MediaPlayer.PlayingState) {
+      p.pause()
     }
+  }
+
+  function _syncSource() {
+    statCheckTimer.restart()
+    const p = _player()
+    if (!p) return
+    if (p.playbackState === MediaPlayer.PlayingState) p.stop()
+    p.source = _normalize(filePath)
+    _applyPlayback()
   }
 
   onEnabledChanged: { _save(); _applyPlayback(); _updatePolling() }
@@ -111,17 +142,16 @@ Scope {
       resumeTimer.stop()
       if (otherPlaying) otherPlaying = false
       else _applyPlayback()
-    } else {
-      if (enabled && !pollProc.running) pollProc.running = true
     }
     _updatePolling()
   }
+  onFilePathChanged: _syncSource()
 
   LazyLoader {
     id: audioLoader
     active: root._audioActive
 
-    onActiveChanged: if (active) root._startPlayback()
+    onActiveChanged: if (active) root._syncSource()
 
     MediaPlayer {
       loops: -1
@@ -135,24 +165,6 @@ Scope {
     }
   }
 
-  function _startPlayback() {
-    const p = _player()
-    if (!p) return
-    if (filePath === "") return
-    p.source = _normalize(filePath)
-    statCheckTimer.restart()
-    if (enabled && !otherPlaying) p.play()
-  }
-
-  onFilePathChanged: {
-    statCheckTimer.restart()
-    const p = _player()
-    if (!p) return
-    if (p.playbackState === MediaPlayer.PlayingState) p.stop()
-    p.source = _normalize(filePath)
-    _applyPlayback()
-  }
-
   Timer {
     id: statCheckTimer
     interval: 150
@@ -161,42 +173,93 @@ Scope {
   }
   Process {
     id: statProc
-    stdout: StdioCollector { waitForEnd: true; onStreamFinished: {
-      const r = String(text || "").trim()
-      if (r === "EMPTY") {
-        root.pathOk = true
-        if (root.lastError === "File not found or unreadable") root.lastError = ""
-        return
-      }
-      root.pathOk = (r === "OK")
-      if (r === "BAD") {
+    onExited: exitCode => {
+      root.pathOk = (exitCode === 0)
+      if (exitCode !== 0) {
         root.lastError = "File not found or unreadable"
       } else if (root.lastError === "File not found or unreadable") {
         root.lastError = ""
       }
-    }}
+    }
   }
   function _runStat(p) {
     if (!p) {
-      statProc.command = ["python3", "-c", "print('EMPTY')"]
-      statProc.running = true
+      root.pathOk = true
+      if (root.lastError === "File not found or unreadable") root.lastError = ""
       return
     }
-    // argv-direct: python gets the raw path via sys.argv, so spaces/unicode/quotes just work.
-    statProc.command = ["python3", "-c",
-      "import os,sys\np=sys.argv[1]\nprint('OK' if (p and os.path.isfile(p) and os.access(p, os.R_OK)) else 'BAD')",
-      p]
+    statProc.command = ["sh", "-c", "[ -f \"$1\" ] && [ -r \"$1\" ]", "sh", p]
     statProc.running = true
   }
 
-  // Pauses while other system audio plays; resumes after ~0.5s of silence. Polls on demand only.
+  // ── Other-audio detection ──────────────────────────────────────────
+  // MPRIS is read natively. Non-MPRIS streams are observed through one
+  // long-lived `pactl subscribe` instead of a fork per second; a slow safety
+  // poll covers any event the subscription misses.
+  Process {
+    id: audioProc
+    command: ["pactl", "-f", "json", "list", "sink-inputs"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        let busy = false
+        try {
+          const list = JSON.parse(String(text || "[]"))
+          for (let i = 0; i < list.length; i++) {
+            const si = list[i]
+            if (si.corked || si.mute) continue
+            const props = si.properties || {}
+            if (String(props["media.class"] || "") !== "Stream/Output/Audio") continue
+            const app = String(props["application.name"] || "").toLowerCase()
+            const node = String(props["node.name"] || "").toLowerCase()
+            if (app.includes("quickshell") || node.includes("quickshell")) continue
+            const key = root._appKey(app)
+            if (key && root._pausedKeys.indexOf(key) >= 0) continue
+            busy = true
+            break
+          }
+        } catch (e) {}
+        if (!root.autoPause) return
+        if (busy) root._onExternalBusy()
+        else root._onExternalIdle()
+      }
+    }
+  }
+
+  Process {
+    id: audioSub
+    command: ["pactl", "subscribe"]
+    stdout: SplitParser {
+      onRead: line => {
+        if (String(line).indexOf("sink-input") >= 0) root._scheduleAudioCheck()
+      }
+    }
+    onExited: if (root._wantPolling()) audioSubRestart.start()
+  }
+
   Timer {
-    id: pollTimer
-    interval: 500
+    id: audioSubRestart
+    interval: 2000
+    repeat: false
+    onTriggered: if (root._wantPolling() && !audioSub.running) audioSub.running = true
+  }
+
+  // Coalesces bursts of pactl events into a single check.
+  Timer {
+    id: audioDebounce
+    interval: 120
+    repeat: false
+    onTriggered: root._checkExternalAudio()
+  }
+
+  // Safety poll: catches state changes the subscription misses.
+  Timer {
+    id: audioTimer
+    interval: 5000
     repeat: true
     running: false
     triggeredOnStart: true
-    onTriggered: { if (!pollProc.running) pollProc.running = true }
+    onTriggered: root._checkExternalAudio()
   }
 
   Timer {
@@ -204,6 +267,51 @@ Scope {
     interval: 500
     repeat: false
     onTriggered: { if (root.autoPause && root.otherPlaying) root.otherPlaying = false }
+  }
+
+  function _scheduleAudioCheck() {
+    if (root._wantPolling()) audioDebounce.restart()
+  }
+
+  function _updatePolling() {
+    if (_wantPolling()) _startPolling()
+    else _stopPolling()
+  }
+  function _startPolling() {
+    if (!audioTimer.running) audioTimer.start()
+    if (!audioSub.running) audioSub.running = true
+  }
+  function _stopPolling() {
+    if (audioTimer.running) audioTimer.stop()
+    audioDebounce.stop()
+    if (audioSub.running) audioSub.running = false
+  }
+
+  function _mprisState() {
+    let playing = false
+    const paused = []
+    let players = []
+    try { players = Mpris.players.values } catch (e) { return { playing: false, paused: [] } }
+    for (let i = 0; i < players.length; i++) {
+      const p = players[i]
+      if (p.isPlaying) {
+        playing = true
+      } else {
+        const key = _appKey(p.desktopEntry || p.identity)
+        if (key) paused.push(key)
+      }
+    }
+    return { playing: playing, paused: paused }
+  }
+
+  function _checkExternalAudio() {
+    const st = _mprisState()
+    _pausedKeys = st.paused
+    if (st.playing) {
+      _onExternalBusy()
+      return
+    }
+    if (!audioProc.running) audioProc.running = true
   }
 
   function _onExternalBusy() {
@@ -217,62 +325,106 @@ Scope {
     if (root.otherPlaying && !resumeTimer.running) resumeTimer.start()
   }
 
-  function _wantPolling() { return root.visible || (root.enabled && root.autoPause) }
-  function _startPolling() { if (!pollTimer.running) pollTimer.start() }
-  function _stopPolling() { if (pollTimer.running) pollTimer.stop() }
-  function _updatePolling() { if (_wantPolling()) _startPolling(); else _stopPolling() }
-
-  onVisibleChanged: _updatePolling()
-
-  Process {
-    id: pollProc
-    command: ["python3", "-c",
-      "import json,subprocess,re\ndef mpris_statuses():\n try:\n  out=subprocess.check_output(['playerctl','-l'],timeout=1,stderr=subprocess.DEVNULL).decode()\n except Exception:\n  return {}\n sts={}\n for p in out.split():\n  try:\n   s=subprocess.check_output(['playerctl','-s','-p',p,'status'],timeout=1,stderr=subprocess.DEVNULL).decode().strip()\n  except Exception:\n   continue\n  sts[p]=s\n return sts\ndef appkey(name):\n return re.split(r'[._]',name,maxsplit=1)[0].lower()\ndef pw_busy(paused_apps):\n try:\n  out=subprocess.check_output(['pw-dump'],timeout=2,stderr=subprocess.DEVNULL)\n  data=json.loads(out)\n except Exception:\n  return False\n for o in data:\n  if 'PipeWire:Interface:Node' not in str(o.get('type','')):\n   continue\n  info=o.get('info',{}) or {}\n  if info.get('state')!='running':\n   continue\n  props=info.get('props',{}) or {}\n  if props.get('media.class')!='Stream/Output/Audio':\n   continue\n  app=str(props.get('application.name','') or '').lower()\n  nn=str(props.get('node.name','') or '').lower()\n  if 'quickshell' in app or 'quickshell' in nn:\n   continue\n  if str(props.get('pulse.corked','false')).lower()=='true':\n   continue\n  if app and app in paused_apps:\n   continue\n  return True\n return False\nsts=mpris_statuses()\nplaying=any(s=='Playing' for s in sts.values())\npaused_apps={appkey(p) for p,s in sts.items() if s!='Playing'}\nprint('BUSY' if (playing or pw_busy(paused_apps)) else 'IDLE')"]
-    stdout: SplitParser {
-      onRead: data => {
-        const v = String(data)
-        if (v.includes("BUSY")) root._onExternalBusy()
-        else if (v.includes("IDLE")) root._onExternalIdle()
-      }
-    }
+  FileView {
+    id: stateFile
+    path: Quickshell.stateDir + "/ambient.json"
+    blockLoading: true
+    printErrors: false
   }
 
-  Process {
-    id: loadProc
-    command: ["python3", "-c", "import json,os,sys\np=os.path.expanduser('~/.config/quickshell/ambient.json')\ntry:\n    d=json.load(open(p))\n    print(json.dumps(d))\nexcept Exception:\n    print('{}')\n"]
-    stdout: StdioCollector { waitForEnd: true; onStreamFinished: {
-      try {
-        const d = JSON.parse(String(text || "{}"))
-        if (typeof d.enabled === "boolean") root.enabled = d.enabled
-        if (typeof d.filePath === "string") root.filePath = d.filePath
-        if (typeof d.volume === "number") root.volume = Math.max(0, Math.min(1, d.volume))
-        if (typeof d.autoPause === "boolean") root.autoPause = d.autoPause
-      } catch (e) {
-        // ignore
-      }
-    }}
+  // One-time migration from the old config-dir location.
+  FileView {
+    id: legacyState
+    path: Quickshell.env("HOME") + "/.config/quickshell/ambient.json"
+    blockLoading: true
+    printErrors: false
+  }
+
+  Timer {
+    id: saveTimer
+    interval: 350
+    repeat: false
+    onTriggered: root._saveNow()
   }
 
   Component.onCompleted: _load()
+
+  Process {
+    id: pasteProc
+    command: ["sh", "-c", "wl-paste 2>/dev/null | head -c 2048"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        const p = String(text || "").trim()
+        if (p) { root._pathDraft = p; root._setFile(p) }
+      }
+    }
+  }
+  function _paste() { pasteProc.running = true }
+
+  // ── UI ─────────────────────────────────────────────────────────────
+  component Switch: Rectangle {
+    id: sw
+    property bool checked: false
+    signal toggled()
+    width: 44; height: 24; radius: 12
+    color: sw.checked ? Theme.accent : Qt.alpha(Theme.fg, 0.15)
+    border.color: sw.checked ? Theme.accent : Theme.border
+    border.width: 1
+    Rectangle {
+      width: 18; height: 18; radius: 9
+      anchors.verticalCenter: parent.verticalCenter
+      x: sw.checked ? sw.width - width - 3 : 3
+      color: sw.checked ? Theme.bg : Theme.fg
+      Behavior on x { NumberAnimation { duration: 120 } }
+    }
+    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: sw.toggled() }
+  }
+
+  component SettingRow: Rectangle {
+    id: row
+    default property alias content: rowLayout.data
+    property string label: ""
+    property string description: ""
+    Layout.fillWidth: true
+    height: row.description !== "" ? 56 : 44
+    radius: Theme.radiusMd
+    color: Theme.surface
+    border.color: Theme.border
+    border.width: 1
+    RowLayout {
+      id: rowLayout
+      anchors.fill: parent
+      anchors.leftMargin: 12
+      anchors.rightMargin: 8
+      spacing: 10
+      ColumnLayout {
+        spacing: 2
+        Layout.alignment: Qt.AlignVCenter
+        Text { text: row.label; color: Theme.fg; font.family: Theme.monoFont; font.pixelSize: 12; font.bold: true }
+        Text {
+          visible: row.description !== ""
+          text: row.description
+          color: Theme.fg; opacity: 0.55
+          font.family: Theme.monoFont; font.pixelSize: 10
+        }
+      }
+      Item { Layout.fillWidth: true }
+    }
+  }
 
   LazyLoader {
     active: root.visible
 
     Variants {
       model: Quickshell.screens
-      PanelWindow {
+
+      Modal {
         required property var modelData
         screen: modelData
         visible: root.visible
-        color: "transparent"
-        exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.layer: WlrLayer.Overlay
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
-        WlrLayershell.namespace: "quickshell-ambient"
-        anchors { top: true; bottom: true; left: true; right: true }
-
-        MouseArea { anchors.fill: parent; onClicked: root.close() }
-        Rectangle { anchors.fill: parent; color: Theme.dim }
+        namespace: "quickshell-ambient"
+        onDismissed: root.close()
 
         Rectangle {
           id: container
@@ -297,7 +449,6 @@ Scope {
             else if (event.key === Qt.Key_P) { root._paste(); event.accepted = true }
           }
           Component.onCompleted: forceActiveFocus()
-          Connections { target: root; function onVisibleChanged() { if (root.visible) container.forceActiveFocus() } }
 
           // Keeps dialog clicks from reaching the full-screen closer behind it.
           MouseArea { anchors.fill: parent }
@@ -308,94 +459,30 @@ Scope {
             anchors.margins: 16
             spacing: 12
 
-            // Header
-            RowLayout {
-              Layout.fillWidth: true
-              spacing: 10
-              Rectangle { width: 32; height: 32; radius: 8; color: Theme.surface; border.color: Theme.border; border.width: 1
-                Text { anchors.centerIn: parent; text: "󰝚"; color: Theme.accent; font.family: Theme.nerdFont; font.pixelSize: 14 }
-              }
-              ColumnLayout { spacing: 2
-                Text { text: "Ambient Audio"; color: Theme.fg; font.family: Theme.monoFont; font.pixelSize: 14; font.bold: true }
-                Text {
-                  text: "Status: " + root.status + (!root.pathOk && root.filePath !== "" ? " (broken)" : "")
-                  color: !root.pathOk && root.filePath !== "" ? Theme.urgent : (root.status === "playing" ? Theme.accent : (root.status === "paused" ? Theme.urgent : Theme.fg))
-                  opacity: 0.7
-                  font.family: Theme.monoFont
-                  font.pixelSize: 11
-                }
-              }
-              Item { Layout.fillWidth: true }
-              Rectangle { width: 28; height: 28; radius: 14; color: Theme.surface; border.color: Theme.border; border.width: 1
-                Text { anchors.centerIn: parent; text: "󰅖"; color: Theme.fg; opacity: 0.55; font.family: Theme.nerdFont; font.pixelSize: 11 }
-                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.close() }
+            ModalHeader {
+              icon: "󰝚"
+              iconColor: Theme.accent
+              title: "Ambient Audio"
+              subtitle: "Status: " + root.status + (root._broken ? " (broken)" : "")
+              subtitleColor: root._broken ? Theme.urgent : (root.status === "playing" ? Theme.accent : (root.status === "paused" ? Theme.urgent : Theme.fg))
+              subtitleOpacity: 0.7
+              onClose: root.close()
+            }
+
+            SettingRow {
+              label: "Enable"
+              Switch {
+                checked: root.enabled
+                onToggled: root.enabled = !root.enabled
               }
             }
 
-            Rectangle {
-              Layout.fillWidth: true
-              height: 44
-              radius: Theme.radiusMd
-              color: Theme.surface
-              border.color: Theme.border
-              border.width: 1
-              RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 12
-                anchors.rightMargin: 8
-                spacing: 10
-                Text { text: "Enable"; color: Theme.fg; font.family: Theme.monoFont; font.pixelSize: 12; font.bold: true; Layout.alignment: Qt.AlignVCenter }
-                Item { Layout.fillWidth: true }
-                Rectangle {
-                  width: 44; height: 24; radius: 12
-                  color: root.enabled ? Theme.accent : Qt.alpha(Theme.fg, 0.15)
-                  border.color: root.enabled ? Theme.accent : Theme.border
-                  border.width: 1
-                  Rectangle {
-                    width: 18; height: 18; radius: 9
-                    anchors.verticalCenter: parent.verticalCenter
-                    x: root.enabled ? parent.width - width - 3 : 3
-                    color: root.enabled ? Theme.bg : Theme.fg
-                    Behavior on x { NumberAnimation { duration: 120 } }
-                  }
-                  MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.enabled = !root.enabled }
-                }
-              }
-            }
-
-            Rectangle {
-              Layout.fillWidth: true
-              height: 56
-              radius: Theme.radiusMd
-              color: Theme.surface
-              border.color: Theme.border
-              border.width: 1
-              RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 12
-                anchors.rightMargin: 8
-                spacing: 10
-                ColumnLayout {
-                  spacing: 2
-                  Layout.alignment: Qt.AlignVCenter
-                  Text { text: "Auto-pause"; color: Theme.fg; font.family: Theme.monoFont; font.pixelSize: 12; font.bold: true }
-                  Text { text: "Pause when other audio plays"; color: Theme.fg; opacity: 0.55; font.family: Theme.monoFont; font.pixelSize: 10 }
-                }
-                Item { Layout.fillWidth: true }
-                Rectangle {
-                  width: 44; height: 24; radius: 12
-                  color: root.autoPause ? Theme.accent : Qt.alpha(Theme.fg, 0.15)
-                  border.color: root.autoPause ? Theme.accent : Theme.border
-                  border.width: 1
-                  Rectangle {
-                    width: 18; height: 18; radius: 9
-                    anchors.verticalCenter: parent.verticalCenter
-                    x: root.autoPause ? parent.width - width - 3 : 3
-                    color: root.autoPause ? Theme.bg : Theme.fg
-                    Behavior on x { NumberAnimation { duration: 120 } }
-                  }
-                  MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.autoPause = !root.autoPause }
-                }
+            SettingRow {
+              label: "Auto-pause"
+              description: "Pause when other audio plays"
+              Switch {
+                checked: root.autoPause
+                onToggled: root.autoPause = !root.autoPause
               }
             }
 
@@ -411,7 +498,7 @@ Scope {
                   height: 40
                   radius: Theme.radiusMd
                   color: Theme.surface
-                  border.color: !root.pathOk ? Theme.urgent : (pathField.activeFocus ? Qt.alpha(Theme.fg, 0.4) : Theme.border)
+                  border.color: root._broken ? Theme.urgent : (pathField.activeFocus ? Qt.alpha(Theme.fg, 0.4) : Theme.border)
                   border.width: 1
                   clip: true
                   TextInput {
@@ -425,12 +512,15 @@ Scope {
                     font.pixelSize: 12
                     text: root.filePath
                     activeFocusOnTab: false
-                    onTextChanged: {
-                      if (text !== root.filePath) root._setFile(text)
-                    }
+                    onTextChanged: root._pathDraft = text
+                    onEditingFinished: root._setFile(text)
                     Keys.onPressed: event => {
                       if (event.key === Qt.Key_Escape) { root.close(); event.accepted = true }
-                      else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { root.close(); event.accepted = true }
+                      else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        root._setFile(text)
+                        root.close()
+                        event.accepted = true
+                      }
                     }
                   }
                   Text {
@@ -452,6 +542,8 @@ Scope {
                 color: Theme.urgent
                 font.family: Theme.monoFont
                 font.pixelSize: 10
+                Layout.fillWidth: true
+                elide: Text.ElideRight
               }
             }
 
@@ -471,15 +563,14 @@ Scope {
                 color: Theme.surface
                 border.color: Theme.border
                 border.width: 1
-                readonly property real _pct: root.volume
                 Rectangle {
                   height: parent.height
-                  width: Math.max(2, parent.width * parent._pct)
+                  width: Math.max(2, parent.width * root.volume)
                   radius: 3
                   color: Theme.accent
                 }
                 Rectangle {
-                  x: Math.max(0, Math.min(parent.width - 8, parent.width * parent._pct - 8))
+                  x: Math.max(0, Math.min(parent.width - 8, parent.width * root.volume - 8))
                   y: 1
                   width: 16
                   height: parent.height - 2
@@ -498,20 +589,8 @@ Scope {
               }
             }
 
-            Item { Layout.fillHeight: true; Layout.preferredHeight: 0 }
-
-            RowLayout {
-              Layout.alignment: Qt.AlignHCenter
-              spacing: 10
-              Text { text: "Space Toggle"; color: Theme.fg; opacity: 0.85; font.family: Theme.monoFont; font.pixelSize: 10; font.bold: true }
-              Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 10; color: Theme.border; opacity: 0.6 }
-              Text { text: "A Auto-pause"; color: Theme.fg; opacity: 0.85; font.family: Theme.monoFont; font.pixelSize: 10; font.bold: true }
-              Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 10; color: Theme.border; opacity: 0.6 }
-              Text { text: "P Paste"; color: Theme.fg; opacity: 0.85; font.family: Theme.monoFont; font.pixelSize: 10; font.bold: true }
-              Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 10; color: Theme.border; opacity: 0.6 }
-              Text { text: "←/→ Vol"; color: Theme.fg; opacity: 0.85; font.family: Theme.monoFont; font.pixelSize: 10; font.bold: true }
-              Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 10; color: Theme.border; opacity: 0.6 }
-              Text { text: "Esc Close"; color: Theme.fg; opacity: 0.85; font.family: Theme.monoFont; font.pixelSize: 10; font.bold: true }
+            KeyHints {
+              items: ["Space Toggle", "|", "A Auto-pause", "|", "P Paste", "|", "←/→ Vol", "|", "Esc Close"]
             }
           }
         }

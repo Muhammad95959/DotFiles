@@ -5,7 +5,6 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
-import Quickshell.Wayland
 
 import "../common"
 
@@ -15,122 +14,153 @@ Scope {
   property string query: ""
   property int selectedIndex: 0
   property var allEntries: []
-  property string _accum: ""
-  property bool _blockHover: false
   property int rowsVisible: 8
   property real aspect: 4 / 3
   readonly property int _rowH: 48
   readonly property int _rowGap: 6
   readonly property int listH: rowsVisible * _rowH + (rowsVisible - 1) * _rowGap
-  readonly property var filtered: {
-    const q = query.toLowerCase().trim()
-    if (q === "")
-      return allEntries
-    const toks = q.split(/\s+/)
-    return allEntries.filter(p => {
-      const hay = String(p).toLowerCase()
-      for (let t = 0; t < toks.length; t++)
-        if (!hay.includes(toks[t]))
-          return false
-      return true
-    })
-  }
+  readonly property var filtered: allEntries.filter(p => Nav.matches(query, p))
 
   function toggle() { visible ? close() : open() }
-  function open() { visible = true; query = ""; selectedIndex = 0; refresh() }
-  function close() { visible = false; query = ""; selectedIndex = 0 }
-  function _markKeyboard() { _blockHover = true }
-  function refresh() { _accum = ""; allEntries = []; proc.running = true }
+  function open() { visible = true }
+  function close() { visible = false }
+  function refresh() {
+    if (proc.running) return
+    proc.running = true
+  }
   function activateAt(idx) {
     const list = filtered
     if (idx < 0 || idx >= list.length)
       return
-    Quickshell.execDetached(["zathura", list[idx]])
+    Quickshell.execDetached(["zathura", "--", list[idx]])
     close()
   }
-  function move(delta) { _markKeyboard(); selectedIndex = Nav.wrap(filtered.length, selectedIndex, delta) }
-  function moveNoWrap(delta) { _markKeyboard(); selectedIndex = Nav.clamp(filtered.length, selectedIndex, delta) }
-  function pageMove(dir) { _markKeyboard(); selectedIndex = Nav.page(filtered.length, selectedIndex, 1, root.rowsVisible, dir) }
 
   onQueryChanged: selectedIndex = 0
-  onVisibleChanged: { if (visible) { query = ""; selectedIndex = 0; _blockHover = true; refresh() } else { query = ""; selectedIndex = 0 } }
+  onVisibleChanged: {
+    query = ""
+    selectedIndex = 0
+    if (visible) refresh()
+  }
 
   Process {
     id: proc
-    command: ["sh", "-c", "DB=\"${XDG_DATA_HOME:-$HOME/.local/share}/zathura/bookmarks.sqlite\"; sqlite3 \"$DB\" \"SELECT file FROM fileinfo ORDER BY time DESC\" 2>/dev/null | while read -r path; do [ -e \"$path\" ] && echo \"$path\"; done"]
-    stdout: SplitParser { onRead: data => root._accum += data + "\n" }
-    onExited: {
-      root.allEntries = root._accum.split("\n").map(s => s.trim()).filter(s => s.length > 0)
-      if (root.selectedIndex >= root.filtered.length)
-        root.selectedIndex = 0
+    command: ["sh", "-c", [
+      "DB=\"${XDG_DATA_HOME:-$HOME/.local/share}/zathura/bookmarks.sqlite\"",
+      "sqlite3 \"$DB\" \"SELECT file FROM fileinfo ORDER BY time DESC\" 2>/dev/null | while IFS= read -r path; do",
+      "  [ -e \"$path\" ] && printf '%s\\n' \"$path\"",
+      "done"
+    ].join("\n")]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.allEntries = String(text || "").split("\n").map(s => s.trim()).filter(s => s.length > 0)
+        root.selectedIndex = Nav.at(root.filtered.length, root.selectedIndex)
+      }
     }
   }
 
   LazyLoader {
     active: root.visible
+
     Variants {
       model: Quickshell.screens
-      PanelWindow {
+
+      Modal {
         required property var modelData
         screen: modelData
-        visible: root.visible
-        color: "transparent"
-        exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.layer: WlrLayer.Overlay
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
-        WlrLayershell.namespace: "quickshell-zathura-history"
-        anchors { top: true; bottom: true; left: true; right: true }
-
-        MouseArea { anchors.fill: parent; onClicked: root.close() }
-        Rectangle { anchors.fill: parent; color: Theme.dim }
+        namespace: "quickshell-zathura-history"
+        onDismissed: root.close()
 
         Rectangle {
           id: container
-          height: mainCol.implicitHeight + 32
-          width: Math.round(height * root.aspect)
-          anchors.centerIn: parent; radius: Theme.radiusLg; color: Theme.bg; border.color: Theme.border; border.width: 1; clip: true
-          MouseArea { anchors.fill: parent; hoverEnabled: true; onPositionChanged: if (root._blockHover) root._blockHover = false; onClicked: {} }
+          height: Math.min(mainCol.implicitHeight + 32, parent.height - 48)
+          width: Math.min(Math.round(height * root.aspect), parent.width - 48)
+          anchors.centerIn: parent
+          radius: Theme.radiusLg
+          color: Theme.bg
+          border.color: Theme.border
+          border.width: 1
+          clip: true
+          MouseArea { anchors.fill: parent }
 
           ColumnLayout {
             id: mainCol
-            anchors.fill: parent; anchors.margins: 16; spacing: 12
-            RowLayout { Layout.fillWidth: true; spacing: 10
-              Rectangle { width: 32; height: 32; radius: 8; color: Theme.surface; border.color: Theme.border; border.width: 1; Text { anchors.centerIn: parent; text: ""; color: Theme.fg; font.family: Theme.nerdFont; font.pixelSize: 14 } }
-              ColumnLayout { spacing: 2; Text { text: "Zathura History"; color: Theme.fg; font.family: Theme.monoFont; font.pixelSize: 14; font.bold: true } Text { text: root.filtered.length + " docs • " + root.allEntries.length + " total"; color: Theme.fg; opacity: 0.55; font.family: Theme.monoFont; font.pixelSize: 11 } }
-              Item { Layout.fillWidth: true }
-              Rectangle { width: 28; height: 28; radius: 14; color: Theme.surface; border.color: Theme.border; border.width: 1; Text { anchors.centerIn: parent; text: ""; color: Theme.fg; opacity: 0.6; font.family: Theme.nerdFont; font.pixelSize: 11 } MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.refresh() } }
-              Rectangle { width: 28; height: 28; radius: 14; color: Theme.surface; border.color: Theme.border; border.width: 1; Text { anchors.centerIn: parent; text: ""; color: Theme.fg; opacity: 0.55; font.family: Theme.nerdFont; font.pixelSize: 11 } MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.close() } }
+            anchors.fill: parent
+            anchors.margins: 16
+            spacing: 12
+
+            ModalHeader {
+              icon: "\uf1c1"
+              title: "Zathura History"
+              subtitle: root.filtered.length + " docs • " + root.allEntries.length + " total"
+              showRefresh: true
+              onRefresh: root.refresh()
+              onClose: root.close()
             }
-            Rectangle { Layout.fillWidth: true; height: 42; radius: Theme.radiusMd; color: Theme.surface; border.color: searchField.activeFocus ? Qt.alpha(Theme.fg, 0.40) : Theme.border; border.width: 1
-              RowLayout { anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
-                Text { text: ""; color: Theme.fg; opacity: 0.55; font.family: Theme.nerdFont; font.pixelSize: 14 }
-                TextInput { id: searchField; Layout.fillWidth: true; color: Theme.fg; font.family: Theme.monoFont; font.pixelSize: 14; focus: true; activeFocusOnTab: false; onTextChanged: root.query = text; onAccepted: root.activateAt(root.selectedIndex)
-                  Keys.onPressed: event => { if (event.key === Qt.Key_Escape) { root.close(); event.accepted = true } else if (event.key === Qt.Key_Backtab) { root.move(-1); event.accepted = true } else if (event.key === Qt.Key_Tab) { if (event.modifiers & Qt.ShiftModifier) root.move(-1); else root.move(1); event.accepted = true } else if (event.key === Qt.Key_Up) { root.moveNoWrap(-1); event.accepted = true } else if (event.key === Qt.Key_Down) { root.moveNoWrap(1); event.accepted = true } else if (event.key === Qt.Key_PageUp) { root.pageMove(-1); event.accepted = true } else if (event.key === Qt.Key_PageDown) { root.pageMove(1); event.accepted = true } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { root.activateAt(root.selectedIndex); event.accepted = true } }
-                  Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; visible: searchField.text === ""; text: "Search document…"; color: Theme.fg; opacity: 0.45; font.family: Theme.monoFont; font.pixelSize: 14 }
-                }
-                Text { visible: searchField.text !== ""; text: ""; color: Theme.fg; opacity: 0.55; font.family: Theme.nerdFont; font.pixelSize: 12; MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { searchField.text = ""; root.query = "" } } }
+
+            SearchField {
+              id: searchField
+              icon: "\uf002"
+              placeholder: "Search document…"
+              onEdited: text => root.query = text
+              onCleared: root.query = ""
+              onAccepted: root.activateAt(root.selectedIndex)
+              onKeyPressed: event => {
+                if (event.key === Qt.Key_Escape) { root.close(); event.accepted = true; return }
+                const ni = Nav.keyIndex(event, root.filtered.length, root.selectedIndex, 1, root.rowsVisible)
+                if (ni >= 0) { root.selectedIndex = ni; event.accepted = true }
               }
             }
+
             ListView {
-              id: listView; Layout.fillWidth: true; Layout.preferredHeight: root.listH; Layout.fillHeight: false; clip: true; LayoutMirroring.enabled: false; boundsBehavior: Flickable.StopAtBounds; spacing: 6; model: root.filtered; currentIndex: root.selectedIndex
-              onCurrentIndexChanged: { root.selectedIndex = currentIndex; if (currentIndex >= 0) Nav.snap(listView, currentIndex, 1, root.rowsVisible) }
+              id: listView
+              Layout.fillWidth: true
+              Layout.preferredHeight: root.listH
+              Layout.maximumHeight: root.listH
+              Layout.minimumHeight: 0
+              Layout.fillHeight: true
+              clip: true
+              LayoutMirroring.enabled: false
+              boundsBehavior: Flickable.StopAtBounds
+              spacing: root._rowGap
+              model: root.filtered
+              currentIndex: root.selectedIndex
+              onCurrentIndexChanged: {
+                if (currentIndex < 0) return
+                root.selectedIndex = currentIndex
+                Nav.snap(listView, currentIndex, 1, root.rowsVisible)
+              }
               delegate: Rectangle {
-                id: del; required property var modelData; required property int index; width: listView.width; height: 48; radius: Theme.radiusSm; color: root.selectedIndex === index ? Theme.surfaceHover : Theme.surface; border.color: root.selectedIndex === index ? Qt.alpha(Theme.fg, 0.33) : Theme.border; border.width: 1
-                RowLayout { anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 10
-                  Text { text: ""; color: Theme.fg; opacity: 0.7; font.family: Theme.nerdFont; font.pixelSize: 12 }
+                id: del
+                required property var modelData
+                required property int index
+                width: listView.width
+                height: root._rowH
+                radius: Theme.radiusSm
+                color: root.selectedIndex === index ? Theme.surfaceHover : Theme.surface
+                border.color: root.selectedIndex === index ? Qt.alpha(Theme.fg, 0.33) : Theme.border
+                border.width: 1
+                RowLayout {
+                  anchors.fill: parent
+                  anchors.leftMargin: 12
+                  anchors.rightMargin: 12
+                  spacing: 10
+                  Text { text: "\uf1c1"; color: Theme.fg; opacity: 0.7; font.family: Theme.nerdFont; font.pixelSize: 12 }
                   ColumnLayout { Layout.fillWidth: true; spacing: 2
                     Text { text: del.modelData.split("/").pop(); color: Theme.fg; font.family: Theme.monoFont; font.pixelSize: 12; font.bold: root.selectedIndex === del.index; Layout.fillWidth: true; elide: Text.ElideRight; horizontalAlignment: Text.AlignLeft; LayoutMirroring.enabled: false }
                     Text { text: del.modelData; color: Theme.fg; opacity: 0.55; font.family: Theme.monoFont; font.pixelSize: 10; Layout.fillWidth: true; elide: Text.ElideMiddle; horizontalAlignment: Text.AlignLeft; LayoutMirroring.enabled: false }
                   }
                 }
-                MouseArea { anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { if (root.selectedIndex === del.index) root.activateAt(del.index); else root.selectedIndex = del.index } }
+                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { if (root.selectedIndex === del.index) root.activateAt(del.index); else root.selectedIndex = del.index } }
               }
               Text { anchors.centerIn: parent; visible: root.filtered.length === 0; text: root.allEntries.length === 0 ? "No history yet" : "No matches"; color: Theme.fg; opacity: 0.55; font.family: Theme.monoFont; font.pixelSize: 13 }
             }
-            RowLayout { Layout.alignment: Qt.AlignHCenter; spacing: 10; Text { text: "↵ Open"; color: Theme.fg; opacity: 0.85; font.family: Theme.monoFont; font.pixelSize: 10; font.bold: true } Rectangle { width: 1; height: 10; color: Theme.border; opacity: 0.6 } Text { text: "Esc Close"; color: Theme.fg; opacity: 0.85; font.family: Theme.monoFont; font.pixelSize: 10; font.bold: true } }
+
+            KeyHints { items: ["↵ Open", "|", "Esc Close"] }
           }
-          Component.onCompleted: if (root.visible) searchField.forceActiveFocus()
-          Connections { target: root; function onVisibleChanged() { if (root.visible) { searchField.text = ""; root.query = ""; searchField.forceActiveFocus() } } }
+
+          Component.onCompleted: searchField.forceActiveFocus()
         }
       }
     }

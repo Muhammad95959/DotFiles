@@ -5,7 +5,6 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
-import Quickshell.Wayland
 
 import "../common"
 
@@ -13,284 +12,265 @@ Scope {
   id: killerRoot
   property bool visible: false
   function toggle() { visible = !visible }
-  function open() { visible = true; query = ""; selectedIndex = 0; refresh() }
-  function close() { visible = false; query = ""; selectedIndex = 0 }
+  function open() { visible = true }
+  function close() { visible = false }
 
   property string query: ""
   property int selectedIndex: 0
   property var allApps: []
-  property int rowsVisible: 8
-  property real aspect: 4 / 3
+  readonly property int rowsVisible: 8
+  readonly property real aspect: 4 / 3
   readonly property int _rowH: 36
   readonly property int _rowGap: 6
+  readonly property int _pad: 12
+  readonly property int _colGap: 12
+  readonly property int _pidW: 80
+  readonly property int _memW: 60
   readonly property int listH: rowsVisible * _rowH + (rowsVisible - 1) * _rowGap
+  // Fixed width basis, so the panel never derives its width from live layout height.
+  readonly property int panelH: 32 + 42 + 28 + 14 + 4 * 12 + 32 + listH
 
-  readonly property var filteredApps: {
-    const q = query.toLowerCase().trim()
-    if (q === "") return allApps
-    const toks = q.split(/\s+/)
-    return allApps.filter(a => {
-      const hay = (a.pid + " " + a.mem + " " + a.comm).toLowerCase()
-      for (let t = 0; t < toks.length; t++) if (!hay.includes(toks[t])) return false
-      return true
-    })
-  }
+  readonly property var filteredApps: allApps.filter(a =>
+    Nav.matches(query, a.pid + " " + a.mem + " " + a.comm))
 
   onQueryChanged: selectedIndex = 0
-  onVisibleChanged: { if (visible) { query = ""; selectedIndex = 0; _blockHover = true; refresh() } else { query = ""; selectedIndex = 0 } }
+  onVisibleChanged: {
+    if (!visible) return
+    query = ""
+    selectedIndex = 0
+    refresh()
+  }
 
   function refresh() {
-    _accum = ""; allApps = []; psProc.running = true
+    if (!psProc.running)
+      psProc.running = true
   }
 
-  // single-quote a value for sh -c
-  function shQuote(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'" }
-  function killAt(idx) {
+  function _appAt(idx) {
     const list = filteredApps
-    if (idx < 0 || idx >= list.length) return
-    Quickshell.execDetached(["sh", "-c", "kill " + shQuote(list[idx].pid)])
-    close()
-    Qt.callLater(() => { if (!visible) refresh() })
+    return idx >= 0 && idx < list.length ? list[idx] : null
   }
-  function killAllAt(idx) {
-    const list = filteredApps
-    if (idx < 0 || idx >= list.length) return
-    Quickshell.execDetached(["sh", "-c", "killall " + shQuote(list[idx].comm)])
+  function killAt(idx, all) {
+    const a = _appAt(idx)
+    if (!a || killProc.running) return
+    killProc.command = all ? ["killall", "--", a.comm] : ["kill", a.pid]
+    killProc.running = true
     close()
-    Qt.callLater(() => { if (!visible) refresh() })
   }
 
-  property string _accum: ""
   Process {
     id: psProc
-    command: ["sh", "-c", "ps -eo pid,%mem,comm --sort=-%mem | tail -n +2 | head -n 200"]
-    stdout: SplitParser {
-      onRead: data => {
-        killerRoot._accum += data + "\n"
+    // LC_ALL=C keeps %MEM on a dot separator; no row cap so search reaches
+    // every process, not just the top 200 by memory.
+    command: ["env", "LC_ALL=C", "ps", "-eo", "pid,%mem,comm", "--sort=-%mem", "--no-headers"]
+    stdout: StdioCollector {
+      id: psOut
+      waitForEnd: true
+      onStreamFinished: {
+        const prev = (killerRoot.filteredApps[killerRoot.selectedIndex] || {}).pid
+        let out = []
+        const lines = String(psOut.text || "").split("\n")
+        for (let i = 0; i < lines.length; i++) {
+          const parts = lines[i].trim().split(/\s+/)
+          if (parts.length < 3) continue
+          out.push({ pid: parts[0], mem: parts[1], comm: parts.slice(2).join(" ") })
+        }
+        killerRoot.allApps = out
+        // Keep the highlighted process across a refresh when it still exists.
+        // Index into filteredApps, not `out`, since a query may be active.
+        const idx = killerRoot.filteredApps.findIndex(a => a.pid === prev)
+        killerRoot.selectedIndex = idx >= 0 ? idx : 0
       }
-    }
-    onExited: {
-      const lines = killerRoot._accum.split("\n").filter(s => s.trim().length > 0)
-      let out = []
-      for (let i = 0; i < lines.length; i++) {
-        const parts = lines[i].trim().split(/\s+/)
-        if (parts.length < 3) continue
-        const pid = parts[0]
-        const mem = parts[1]
-        const comm = parts.slice(2).join(" ")
-        if (pid === "PID") continue
-        out.push({ pid: pid, mem: mem, comm: comm })
-      }
-      killerRoot.allApps = out
-      if (killerRoot.selectedIndex >= killerRoot.filteredApps.length) killerRoot.selectedIndex = 0
     }
   }
 
-  property bool _blockHover: false
-  function _markKeyboard() { _blockHover = true }
-  function move(delta) { _markKeyboard(); selectedIndex = Nav.wrap(filteredApps.length, selectedIndex, delta) }
-  function moveNoWrap(delta) { _markKeyboard(); selectedIndex = Nav.clamp(filteredApps.length, selectedIndex, delta) }
-  function pageMove(dir) {
-    _markKeyboard()
-    const ni = Nav.page(filteredApps.length, selectedIndex, 1, killerRoot.rowsVisible, dir)
-    selectedIndex = ni
-    try { Nav.snap(listView, ni, 1, killerRoot.rowsVisible) } catch (e) {}
+  // Surface kill failures instead of closing as if they worked.
+  Process {
+    id: killProc
+    stderr: StdioCollector { id: killErr; waitForEnd: true }
+    onExited: (code, status) => {
+      if (code === 0) return
+      const msg = String(killErr.text || "").trim()
+      Quickshell.execDetached(["notify-send", "-u", "critical", "App Killer", msg || "kill failed"])
+    }
   }
 
   LazyLoader {
     active: killerRoot.visible
 
     Variants {
-    model: Quickshell.screens
-    PanelWindow {
-      required property var modelData
-      screen: modelData
-      visible: killerRoot.visible
-      color: "transparent"
-      exclusionMode: ExclusionMode.Ignore
-      WlrLayershell.layer: WlrLayer.Overlay
-      WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
-      anchors { top: true; bottom: true; left: true; right: true }
+      model: Quickshell.screens
 
-      MouseArea { anchors.fill: parent; onClicked: killerRoot.close() }
-      Rectangle { anchors.fill: parent; color: Theme.dim }
+      Modal {
+        required property var modelData
+        screen: modelData
+        visible: killerRoot.visible
+        namespace: "quickshell-appkiller"
+        onDismissed: killerRoot.close()
 
-      Rectangle {
-        id: container
-        height: mainCol.implicitHeight + 32
-        width: Math.round(height * killerRoot.aspect)
-        anchors.centerIn: parent
-        radius: Theme.radiusLg
-        color: Theme.bg
-        border.color: Theme.border
-        border.width: 1
-        clip: true
-        LayoutMirroring.enabled: false
-        MouseArea { anchors.fill: parent; hoverEnabled: true; onPositionChanged: { if (killerRoot._blockHover) { killerRoot._blockHover = false } }
-                onClicked: {} }
+        Rectangle {
+          id: container
+          height: mainCol.implicitHeight + 32
+          width: Math.round(killerRoot.panelH * killerRoot.aspect)
+          anchors.centerIn: parent
+          radius: Theme.radiusLg
+          color: Theme.bg
+          border.color: Theme.border
+          border.width: 1
+          clip: true
+          LayoutMirroring.enabled: false
+          MouseArea { anchors.fill: parent; onClicked: {} }
 
-        ColumnLayout {
-          id: mainCol
-          anchors.fill: parent
-          anchors.margins: 16
-          spacing: 12
+          ColumnLayout {
+            id: mainCol
+            anchors.fill: parent
+            anchors.margins: 16
+            spacing: 12
 
-          RowLayout {
-            Layout.fillWidth: true; spacing: 10
-            Rectangle { width: 32; height: 32; radius: 8; color: Theme.surface; border.color: Theme.border; border.width: 1
-              Text { anchors.centerIn: parent; text: "󰽉"; color: Theme.fg; font.family: Theme.nerdFont; font.pixelSize: 14 }
+            ModalHeader {
+              icon: "󰽉"
+              title: "Kill Application"
+              subtitle: killerRoot.filteredApps.length + " processes • sorted by %MEM"
+              showRefresh: true
+              onRefresh: killerRoot.refresh()
+              onClose: killerRoot.close()
             }
-            ColumnLayout { spacing: 2
-              Text { text: "Kill Application"; color: Theme.fg; font.family: Theme.monoFont; font.pixelSize: 14; font.bold: true }
-              Text { text: filteredApps.length + " processes • sorted by %MEM"; color: Theme.fg; opacity: 0.55; font.family: Theme.monoFont; font.pixelSize: 11 }
-            }
-            Item { Layout.fillWidth: true }
-            Rectangle {
-              width: 28; height: 28; radius: 14; color: Theme.surface; border.color: Theme.border; border.width: 1
-              Text { anchors.centerIn: parent; text: ""; color: Theme.fg; opacity: 0.6; font.family: Theme.nerdFont; font.pixelSize: 11 }
-              MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: killerRoot.refresh() }
-            }
-            Rectangle {
-              width: 28; height: 28; radius: 14; color: Theme.surface; border.color: Theme.border; border.width: 1
-              Text { anchors.centerIn: parent; text: ""; color: Theme.fg; opacity: 0.55; font.family: Theme.nerdFont; font.pixelSize: 11 }
-              MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: killerRoot.close() }
-            }
-          }
 
-          Rectangle {
-            Layout.fillWidth: true; height: 42; radius: Theme.radiusMd; color: Theme.surface; border.color: searchField.activeFocus ? Qt.alpha(Theme.fg, 0.40) : Theme.border; border.width: 1
-            RowLayout {
-              anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
-              Text { text: ""; color: Theme.fg; opacity: 0.55; font.family: Theme.nerdFont; font.pixelSize: 14 }
-              TextInput {
-                id: searchField
-                Layout.fillWidth: true; color: Theme.fg; font.family: Theme.monoFont; font.pixelSize: 14
-                focus: true; activeFocusOnTab: false
-                onTextChanged: killerRoot.query = text
-                onAccepted: killerRoot.killAt(killerRoot.selectedIndex)
-                Keys.onPressed: event => {
-                  if (event.key === Qt.Key_Escape) { killerRoot.close(); event.accepted = true }
-                  else if (event.key === Qt.Key_Backtab) { killerRoot.move(-1); event.accepted = true }
-                  else if (event.key === Qt.Key_Tab) {
-                    if (event.modifiers & Qt.ShiftModifier) killerRoot.move(-1); else killerRoot.move(1); event.accepted = true
-                  } else if (event.key === Qt.Key_Up) { killerRoot.moveNoWrap(-1); event.accepted = true }
-                  else if (event.key === Qt.Key_Down) { killerRoot.moveNoWrap(1); event.accepted = true }
-                  else if (event.key === Qt.Key_PageUp) { killerRoot.pageMove(-1); event.accepted = true }
-                  else if (event.key === Qt.Key_PageDown) { killerRoot.pageMove(1); event.accepted = true }
-                  else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                    if (event.modifiers & Qt.ControlModifier) killerRoot.killAllAt(killerRoot.selectedIndex)
-                    else killerRoot.killAt(killerRoot.selectedIndex)
-                    event.accepted = true
-                  }
+            SearchField {
+              id: searchField
+              icon: "\uf002"
+              placeholder: "Search pid / name..."
+              onEdited: text => killerRoot.query = text
+              onKeyPressed: event => {
+                if (event.key === Qt.Key_Escape) { killerRoot.close(); event.accepted = true; return }
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                  killerRoot.killAt(killerRoot.selectedIndex, event.modifiers & Qt.ControlModifier)
+                  event.accepted = true
+                  return
                 }
-                Text {
-                  anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
-                  text: "Search pid / name..."; color: Theme.fg; opacity: 0.45; font.family: Theme.monoFont; font.pixelSize: 14; visible: searchField.text === ""
-                }
-              }
-              Text {
-                visible: searchField.text !== ""; text: ""; color: Theme.fg; opacity: 0.55; font.family: Theme.nerdFont; font.pixelSize: 12
-                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { searchField.text = ""; killerRoot.query = "" } }
+                const ni = Nav.keyIndex(event, killerRoot.filteredApps.length, killerRoot.selectedIndex, 1, killerRoot.rowsVisible)
+                if (ni >= 0) { killerRoot.selectedIndex = ni; event.accepted = true }
               }
             }
-          }
 
-          Rectangle {
-            Layout.fillWidth: true; height: 28; radius: Theme.radiusSm; color: Theme.surface; border.color: Theme.border; border.width: 1
-            RowLayout {
-              anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 12
-              Text { text: "PID"; color: Theme.fg; opacity: 0.7; font.family: Theme.monoFont; font.pixelSize: 11; font.bold: true; Layout.preferredWidth: 80 }
-              Text { text: "%MEM"; color: Theme.fg; opacity: 0.7; font.family: Theme.monoFont; font.pixelSize: 11; font.bold: true; Layout.preferredWidth: 60 }
-              Text { text: "COMMAND"; color: Theme.fg; opacity: 0.7; font.family: Theme.monoFont; font.pixelSize: 11; font.bold: true; Layout.fillWidth: true }
-            }
-          }
-
-          ListView {
-            id: listView
-            Layout.fillWidth: true; Layout.preferredHeight: killerRoot.listH; Layout.fillHeight: false; clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            flickableDirection: Flickable.VerticalFlick
-            highlightFollowsCurrentItem: true
-            highlightMoveDuration: 120
-            keyNavigationWraps: false
-            model: killerRoot.filteredApps
-            currentIndex: killerRoot.selectedIndex
-            onCurrentIndexChanged: {
-              killerRoot.selectedIndex = currentIndex
-              Nav.snap(listView, currentIndex, 1, killerRoot.rowsVisible)
-            }
-            onCountChanged: Nav.snap(listView, currentIndex, 1, killerRoot.rowsVisible)
-            spacing: 6
-            delegate: Rectangle {
-              id: del
-              required property var modelData
-              required property int index
-              width: listView.width
-              height: 36
+            Rectangle {
+              Layout.fillWidth: true
+              Layout.preferredHeight: 28
               radius: Theme.radiusSm
-              color: killerRoot.selectedIndex === index ? Theme.surfaceHover : Theme.surface
-              border.color: killerRoot.selectedIndex === index ? Qt.alpha(Theme.fg, 0.33) : Theme.border
+              color: Theme.surface
+              border.color: Theme.border
               border.width: 1
-
               RowLayout {
-                anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 12
-                Text {
-                  text: del.modelData.pid
-                  color: Theme.fg; opacity: killerRoot.selectedIndex === del.index ? 1 : 0.8
-                  font.family: Theme.monoFont; font.pixelSize: 12; font.bold: killerRoot.selectedIndex === del.index
-                  Layout.preferredWidth: 80
-                }
-                Text {
-                  text: del.modelData.mem + "%"
-                  color: {
-                    const m = parseFloat(del.modelData.mem)
-                    if (m > 10) return Theme.urgent
-                    return Theme.fg
-                  }
-                  opacity: 0.9
-                  font.family: Theme.monoFont; font.pixelSize: 12; Layout.preferredWidth: 60
-                }
-                Text {
-                  text: del.modelData.comm
-                  color: Theme.fg; font.family: Theme.monoFont; font.pixelSize: 12
-                  Layout.fillWidth: true; elide: Text.ElideRight; horizontalAlignment: Text.AlignLeft; LayoutMirroring.enabled: false
-                }
-              }
-
-              MouseArea {
-                anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
-                onClicked: mouse => {
-                  if (mouse.button === Qt.RightButton) killerRoot.killAllAt(del.index)
-                  else if (mouse.button === Qt.MiddleButton) killerRoot.killAt(del.index)
-                  else if (killerRoot.selectedIndex === del.index) killerRoot.killAt(del.index)
-                  else killerRoot.selectedIndex = del.index
-                }
+                anchors.fill: parent
+                anchors.leftMargin: killerRoot._pad
+                anchors.rightMargin: killerRoot._pad
+                spacing: killerRoot._colGap
+                Text { text: "PID"; color: Theme.fg; opacity: 0.7; font.family: Theme.monoFont; font.pixelSize: 11; font.bold: true; Layout.preferredWidth: killerRoot._pidW }
+                Text { text: "%MEM"; color: Theme.fg; opacity: 0.7; font.family: Theme.monoFont; font.pixelSize: 11; font.bold: true; Layout.preferredWidth: killerRoot._memW }
+                Text { text: "COMMAND"; color: Theme.fg; opacity: 0.7; font.family: Theme.monoFont; font.pixelSize: 11; font.bold: true; Layout.fillWidth: true }
               }
             }
 
-            Text {
-              anchors.centerIn: parent; visible: killerRoot.filteredApps.length === 0
-              text: "No processes"; color: Theme.fg; opacity: 0.55; font.family: Theme.monoFont; font.pixelSize: 13
+            ListView {
+              id: listView
+              Layout.fillWidth: true
+              Layout.preferredHeight: killerRoot.listH
+              clip: true
+              boundsBehavior: Flickable.StopAtBounds
+              model: killerRoot.filteredApps
+              spacing: killerRoot._rowGap
+              delegate: Rectangle {
+                id: del
+                required property var modelData
+                required property int index
+                width: listView.width
+                height: killerRoot._rowH
+                radius: Theme.radiusSm
+                color: killerRoot.selectedIndex === index ? Theme.surfaceHover : Theme.surface
+                border.color: killerRoot.selectedIndex === index ? Qt.alpha(Theme.fg, 0.33) : Theme.border
+                border.width: 1
+
+                RowLayout {
+                  anchors.fill: parent
+                  anchors.leftMargin: killerRoot._pad
+                  anchors.rightMargin: killerRoot._pad
+                  spacing: killerRoot._colGap
+                  Text {
+                    text: del.modelData.pid
+                    color: Theme.fg
+                    opacity: killerRoot.selectedIndex === del.index ? 1 : 0.8
+                    font.family: Theme.monoFont
+                    font.pixelSize: 12
+                    font.bold: killerRoot.selectedIndex === del.index
+                    Layout.preferredWidth: killerRoot._pidW
+                  }
+                  Text {
+                    text: del.modelData.mem + "%"
+                    color: {
+                      const m = parseFloat(del.modelData.mem)
+                      if (m > 10) return Theme.urgent
+                      return Theme.fg
+                    }
+                    opacity: 0.9
+                    font.family: Theme.monoFont
+                    font.pixelSize: 12
+                    Layout.preferredWidth: killerRoot._memW
+                  }
+                  Text {
+                    text: del.modelData.comm
+                    color: Theme.fg
+                    font.family: Theme.monoFont
+                    font.pixelSize: 12
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    horizontalAlignment: Text.AlignLeft
+                    LayoutMirroring.enabled: false
+                  }
+                }
+
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+                  onClicked: mouse => {
+                    if (mouse.button === Qt.RightButton) killerRoot.killAt(del.index, true)
+                    else if (mouse.button === Qt.MiddleButton) killerRoot.killAt(del.index, false)
+                    else if (killerRoot.selectedIndex === del.index) killerRoot.killAt(del.index, false)
+                    else killerRoot.selectedIndex = del.index
+                  }
+                }
+              }
+
+              Text {
+                anchors.centerIn: parent
+                visible: killerRoot.filteredApps.length === 0
+                text: "No processes"
+                color: Theme.fg
+                opacity: 0.55
+                font.family: Theme.monoFont
+                font.pixelSize: 13
+              }
+            }
+
+            KeyHints {
+              items: ["Enter: kill", "|", "Ctrl+Enter/RMB: killall", "|", "Esc: close"]
             }
           }
 
-          RowLayout {
-            Layout.alignment: Qt.AlignHCenter
-            spacing: 10
-            Text { text: "Enter: kill"; color: Theme.fg; opacity: 0.85; font.family: Theme.monoFont; font.pixelSize: 10; font.bold: true }
-            Rectangle { width: 1; height: 10; color: Theme.border; opacity: 0.6 }
-            Text { text: "Ctrl+Enter: killall"; color: Theme.fg; opacity: 0.85; font.family: Theme.monoFont; font.pixelSize: 10; font.bold: true }
-            Rectangle { width: 1; height: 10; color: Theme.border; opacity: 0.6 }
-            Text { text: "Esc: close"; color: Theme.fg; opacity: 0.85; font.family: Theme.monoFont; font.pixelSize: 10; font.bold: true }
+          Component.onCompleted: if (killerRoot.visible) searchField.forceActiveFocus()
+          Connections {
+            target: killerRoot
+            function onVisibleChanged() {
+              if (!killerRoot.visible) return
+              searchField.text = ""
+              searchField.forceActiveFocus()
+            }
+            function onSelectedIndexChanged() { Nav.snap(listView, killerRoot.selectedIndex, 1, killerRoot.rowsVisible) }
+            function onAllAppsChanged() { Nav.snap(listView, killerRoot.selectedIndex, 1, killerRoot.rowsVisible) }
           }
         }
-
-        Component.onCompleted: if (killerRoot.visible) searchField.forceActiveFocus()
-        Connections { target: killerRoot; function onVisibleChanged() { if (killerRoot.visible) { searchField.text = ""; killerRoot.query = ""; searchField.forceActiveFocus() } } }
       }
     }
-  }
   }
 
   IpcHandler {

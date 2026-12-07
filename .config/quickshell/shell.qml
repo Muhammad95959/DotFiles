@@ -40,7 +40,7 @@ ShellRoot {
   }
 
   // ── Launcher ───────────────────────────────────────────────────────
-  Launcher { id: launcher }
+  Launcher {}
 
   // ── App Grid (classic) ───────────────────────────────────────────────
   AppGrid { id: appgrid }

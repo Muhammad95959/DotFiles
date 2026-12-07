@@ -1,11 +1,14 @@
 pragma ComponentBehavior: Bound
 import Quickshell
 import Quickshell.Io
+import "../../logic/match.js" as Match
 
 // Web search: `<trigger> <query>` routing backed by engines.json.
 Scope {
   id: root
   property var engines: []
+  readonly property string moduleDir: Quickshell.shellDir + "/modules/launcher/providers/engines"
+  readonly property string iconDir: root.moduleDir + "/icons"
 
   function engineByTrigger(t) {
     const needle = String(t || "").toLowerCase()
@@ -26,7 +29,7 @@ Scope {
       return ""
     if (ic.startsWith("/"))
       return ic
-    return Quickshell.env("HOME") + "/.config/quickshell/modules/launcher/providers/engines/icons/" + ic
+    return root.iconDir + "/" + ic
   }
   function loadEngines(text) {
     let arr = null
@@ -44,8 +47,8 @@ Scope {
         continue
       out.push({ icon: "󰖟", iconFile: e.icon || "", name: e.name || e.trigger, trigger: e.trigger, url: e.url, default: e.default === true })
     }
-    if (out.length > 0)
-      root.engines = out
+    // An emptied engines.json should empty the list too, not keep stale data.
+    root.engines = out
   }
   function webItem(eng, rest, isPrivate) {
     const url = eng.url.replace("%s", encodeURIComponent(rest))
@@ -87,9 +90,7 @@ Scope {
       const hay = [eng.name, eng.trigger].filter(x => x).join(" ").toLowerCase()
       if (!hay.includes(raw))
         continue
-      const n = String(eng.name || "").toLowerCase()
-      const score = n.startsWith(raw) ? 0 : n.includes(raw) ? 1 : 2
-      out.push({ kind: "engine", title: eng.name, subtitle: eng.trigger + " — w " + eng.trigger + " to search", icon: "󰖟", iconFile: root.engineIconFile(eng), trigger: eng.trigger, score: score })
+      out.push({ kind: "engine", title: eng.name, subtitle: eng.trigger + " — w " + eng.trigger + " to search", icon: "󰖟", iconFile: root.engineIconFile(eng), trigger: eng.trigger, score: Match.scoreOf(eng.name, raw) })
     }
     out.sort((a, b) => a.score - b.score || String(a.title).localeCompare(String(b.title)))
     if (limit > 0)
@@ -102,7 +103,7 @@ Scope {
 
   FileView {
     id: engineFile
-    path: Quickshell.env("HOME") + "/.config/quickshell/modules/launcher/providers/engines/engines.json"
+    path: root.moduleDir + "/engines.json"
     watchChanges: true
     onLoadedChanged: if (loaded)
       root.loadEngines(text())

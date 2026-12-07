@@ -5,7 +5,6 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
-import Quickshell.Wayland
 
 import "../common"
 
@@ -13,19 +12,27 @@ Scope {
   id: pmRoot
   property bool visible: false
 
-  function toggle() { visible = !visible }
-  function open() { visible = true }
+  // Layer surface is created on the monitor that is focused when the menu
+  // opens, so a multi-monitor setup gets one window, not one per screen.
+  property var _screen: null
+
+  function open() {
+    if (visible) return
+    _screen = Screens.focusedScreen()
+    visible = true
+  }
   function close() { visible = false }
+  function toggle() { visible ? close() : open() }
+
+  onVisibleChanged: if (visible) { selectedIndex = 0; uptimeProc.running = true }
 
   property int selectedIndex: 0
-  property int columns: 3
-  property bool _blockHover: false
-  function _markKeyboard() { _blockHover = true }
+  readonly property int columns: 3
+  readonly property int rows: Math.ceil(actions.length / columns)
 
   function activate(idx) {
     if (idx < 0 || idx >= actions.length) return
-    const a = actions[idx]
-    Quickshell.execDetached(a.cmd)
+    Quickshell.execDetached(actions[idx].cmd)
     close()
   }
 
@@ -38,30 +45,16 @@ Scope {
     { label: "Poweroff",    icon: "", hint: "P", key: Qt.Key_P, cmd: ["systemctl", "poweroff"] }
   ]
 
-  function move(dir) { _markKeyboard(); selectedIndex = Nav.wrap(actions.length, selectedIndex, dir) }
-  function moveHorizontal(dir) { _markKeyboard(); move(dir) }
-  function moveHorizontalNoWrap(dir) { _markKeyboard(); selectedIndex = Nav.row(actions.length, selectedIndex, columns, dir) }
-  function moveVerticalNoWrap(dir) { _markKeyboard(); selectedIndex = Nav.column(actions.length, selectedIndex, columns, dir) }
-  function goHome() { _markKeyboard(); selectedIndex = Nav.first(actions.length) }
-  function goEnd() { _markKeyboard(); selectedIndex = Nav.last(actions.length) }
-  // Every row fits on screen, so a page is the whole row set.
-  function pageMove(dir) {
-    _markKeyboard()
-    selectedIndex = Nav.page(actions.length, selectedIndex, columns, Math.ceil(actions.length / columns), dir)
-  }
-
-  onVisibleChanged: { if (visible) { selectedIndex = 0; _blockHover = true; uptimeProc.running = true } }
-
   property string uptimeText: "—"
   Process {
     id: uptimeProc
-    command: ["sh", "-c", "u=$(uptime -p 2>/dev/null); u=${u#up }; echo \"$u\""]
+    command: ["sh", "-c", "u=$(uptime -p 2>/dev/null); echo \"${u#up }\""]
     stdout: SplitParser {
       onRead: data => { const v = data.trim(); if (v.length > 0) pmRoot.uptimeText = v }
     }
   }
   Timer {
-    interval: 30000
+    interval: 60000
     running: pmRoot.visible
     repeat: true
     onTriggered: uptimeProc.running = true
@@ -71,137 +64,57 @@ Scope {
     active: pmRoot.visible
 
     Variants {
-      model: Quickshell.screens
+      model: pmRoot._screen ? [pmRoot._screen] : []
 
-      PanelWindow {
+      Modal {
         required property var modelData
         screen: modelData
         visible: pmRoot.visible
-        color: "transparent"
-        exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.layer: WlrLayer.Overlay
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
-        anchors { top: true; bottom: true; left: true; right: true }
-
-        MouseArea { anchors.fill: parent; onClicked: pmRoot.close() }
-        Rectangle { anchors.fill: parent; color: Theme.dim }
+        namespace: "quickshell-power-menu"
+        onDismissed: pmRoot.close()
 
         Rectangle {
-          id: box
-          width: 640
-          height: 400
+          width: Math.min(640, parent.width - 32)
+          height: Math.min(400, parent.height - 32)
           anchors.centerIn: parent
           radius: Theme.radiusLg
           color: Theme.bg
-          LayoutMirroring.enabled: false
           border.color: Theme.border
           border.width: 1
           focus: true
 
-          MouseArea { anchors.fill: parent; hoverEnabled: true; onPositionChanged: { if (pmRoot._blockHover) { pmRoot._blockHover = false } }
-                  onClicked: {} }
+          // Swallow clicks on the backdrop so only outside clicks dismiss.
+          MouseArea { anchors.fill: parent; onClicked: {} }
 
           Keys.onPressed: event => {
             if (event.key === Qt.Key_Escape) { pmRoot.close(); event.accepted = true; return }
-            if (event.key === Qt.Key_Backtab) { pmRoot.moveHorizontal(-1); event.accepted = true; return }
-            if (event.key === Qt.Key_Tab) {
-              if (event.modifiers & Qt.ShiftModifier) pmRoot.moveHorizontal(-1)
-              else pmRoot.moveHorizontal(1)
-              event.accepted = true; return
-            }
-            if (event.key === Qt.Key_Left) { pmRoot.moveHorizontalNoWrap(-1); event.accepted = true; return }
-            if (event.key === Qt.Key_Right) { pmRoot.moveHorizontalNoWrap(1); event.accepted = true; return }
-            if (event.key === Qt.Key_Up) { pmRoot.moveVerticalNoWrap(-1); event.accepted = true; return }
-            if (event.key === Qt.Key_Down) { pmRoot.moveVerticalNoWrap(1); event.accepted = true; return }
-            if (event.key === Qt.Key_Home) { pmRoot.goHome(); event.accepted = true; return }
-            if (event.key === Qt.Key_End) { pmRoot.goEnd(); event.accepted = true; return }
-            if (event.key === Qt.Key_PageUp) { pmRoot.pageMove(-1); event.accepted = true; return }
-            if (event.key === Qt.Key_PageDown) { pmRoot.pageMove(1); event.accepted = true; return }
+            const ni = Nav.keyIndex(event, pmRoot.actions.length, pmRoot.selectedIndex, pmRoot.columns, pmRoot.rows)
+            if (ni >= 0) { pmRoot.selectedIndex = ni; event.accepted = true; return }
             if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) { pmRoot.activate(pmRoot.selectedIndex); event.accepted = true; return }
             for (let i = 0; i < pmRoot.actions.length; i++) {
               if (event.key === pmRoot.actions[i].key) { pmRoot.activate(i); event.accepted = true; return }
             }
-            if (event.key >= Qt.Key_1 && event.key <= Qt.Key_6) {
-              const idx = event.key - Qt.Key_1
-              pmRoot.activate(idx); event.accepted = true
-            }
+            const digit = event.key - Qt.Key_1
+            if (digit >= 0 && digit < pmRoot.actions.length) { pmRoot.activate(digit); event.accepted = true }
           }
 
           Component.onCompleted: if (pmRoot.visible) forceActiveFocus()
-          Connections {
-            target: pmRoot
-            function onVisibleChanged() { if (pmRoot.visible) box.forceActiveFocus() }
-          }
 
           ColumnLayout {
             anchors.fill: parent
             anchors.margins: 18
             spacing: 16
 
-            RowLayout {
-              Layout.fillWidth: true
-              spacing: 10
-
-              Rectangle {
-                width: 32; height: 32
-                radius: 8
-                color: Theme.surface
-                border.color: Theme.border
-                border.width: 1
-                Text {
-                  anchors.centerIn: parent
-                  text: ""
-                  color: Theme.fg
-                  font.family: Theme.nerdFont
-                  font.pixelSize: 14
-                }
-              }
-
-              ColumnLayout {
-                spacing: 2
-                Text {
-                  text: "Power Menu"
-                  color: Theme.fg
-                  font.family: Theme.monoFont
-                  font.pixelSize: 14
-                  font.bold: true
-                }
-                Text {
-                  text: "Select an action"
-                  color: Theme.fg
-                  opacity: 0.55
-                  font.family: Theme.monoFont
-                  font.pixelSize: 11
-                }
-              }
-
-              Item { Layout.fillWidth: true }
-
-              Rectangle {
-                width: 28; height: 28
-                radius: 14
-                color: Theme.surface
-                border.color: Theme.border
-                border.width: 1
-                Text {
-                  anchors.centerIn: parent
-                  text: ""
-                  color: Theme.fg
-                  opacity: 0.55
-                  font.family: Theme.nerdFont
-                  font.pixelSize: 11
-                }
-                MouseArea {
-                  anchors.fill: parent
-                  cursorShape: Qt.PointingHandCursor
-                  onClicked: pmRoot.close()
-                }
-              }
+            ModalHeader {
+              icon: "\uf011"
+              title: "Power Menu"
+              subtitle: "Select an action"
+              onClose: pmRoot.close()
             }
 
             Rectangle {
               Layout.fillWidth: true
-              height: 1
+              Layout.preferredHeight: 1
               color: Theme.border
               opacity: 0.6
             }
@@ -209,7 +122,7 @@ Scope {
             GridLayout {
               Layout.fillWidth: true
               Layout.fillHeight: true
-              columns: 3
+              columns: pmRoot.columns
               rowSpacing: 12
               columnSpacing: 12
 
@@ -220,27 +133,19 @@ Scope {
                   id: btn
                   required property var modelData
                   required property int index
+                  readonly property bool sel: pmRoot.selectedIndex === index
+
                   Layout.fillWidth: true
                   Layout.fillHeight: true
                   radius: Theme.radiusLg
-                  color: pmRoot.selectedIndex === index ? Theme.surfaceHover : Theme.surface
-                  border.color: pmRoot.selectedIndex === index ? Theme.fg : Theme.border
-                  border.width: pmRoot.selectedIndex === index ? 1.4 : 1
+                  color: btn.sel ? Theme.surfaceHover : Theme.surface
+                  border.color: btn.sel ? Theme.fg : Theme.border
+                  border.width: btn.sel ? 1.4 : 1
+                  scale: btn.sel ? 1.02 : 1
 
                   Behavior on color { ColorAnimation { duration: 120 } }
                   Behavior on border.color { ColorAnimation { duration: 120 } }
-                  scale: pmRoot.selectedIndex === index ? 1.02 : 1
                   Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
-
-                  Rectangle {
-                    anchors.fill: parent
-                    radius: parent.radius
-                    color: "transparent"
-                    border.color: Theme.fg
-                    border.width: pmRoot.selectedIndex === btn.index ? 1 : 0
-                    opacity: 0.10
-                    visible: pmRoot.selectedIndex === btn.index
-                  }
 
                   ColumnLayout {
                     anchors.centerIn: parent
@@ -248,10 +153,11 @@ Scope {
 
                     Rectangle {
                       Layout.alignment: Qt.AlignHCenter
-                      width: 56; height: 56
+                      implicitWidth: 56
+                      implicitHeight: 56
                       radius: 16
-                      color: pmRoot.selectedIndex === btn.index ? Qt.alpha(Theme.fg, 0.08) : Theme.bg
-                      border.color: pmRoot.selectedIndex === btn.index ? Qt.alpha(Theme.fg, 0.33) : Theme.border
+                      color: btn.sel ? Qt.alpha(Theme.fg, 0.08) : Theme.bg
+                      border.color: btn.sel ? Qt.alpha(Theme.fg, 0.33) : Theme.border
                       border.width: 1
                       Text {
                         anchors.centerIn: parent
@@ -268,15 +174,16 @@ Scope {
                       color: Theme.fg
                       font.family: Theme.monoFont
                       font.pixelSize: 12
-                      font.bold: pmRoot.selectedIndex === btn.index
+                      font.bold: btn.sel
                     }
                   }
 
                   Rectangle {
-                    width: 22; height: 18
+                    width: 22
+                    height: 18
                     radius: 4
-                    color: pmRoot.selectedIndex === btn.index ? Theme.fg : Theme.surfaceHover
-                    border.color: pmRoot.selectedIndex === btn.index ? Theme.fg : Theme.border
+                    color: btn.sel ? Theme.fg : Theme.surfaceHover
+                    border.color: btn.sel ? Theme.fg : Theme.border
                     border.width: 1
                     anchors.top: parent.top
                     anchors.right: parent.right
@@ -285,8 +192,8 @@ Scope {
                     Text {
                       anchors.centerIn: parent
                       text: btn.modelData.hint
-                      color: pmRoot.selectedIndex === btn.index ? Theme.bg : Theme.fg
-                      opacity: pmRoot.selectedIndex === btn.index ? 1 : 0.6
+                      color: btn.sel ? Theme.bg : Theme.fg
+                      opacity: btn.sel ? 1 : 0.6
                       font.family: Theme.monoFont
                       font.pixelSize: 10
                       font.bold: true
@@ -295,9 +202,11 @@ Scope {
 
                   MouseArea {
                     anchors.fill: parent
-                    hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: { if (pmRoot.selectedIndex === btn.index) pmRoot.activate(btn.index); else pmRoot.selectedIndex = btn.index }
+                    onClicked: {
+                      if (btn.sel) pmRoot.activate(btn.index)
+                      else pmRoot.selectedIndex = btn.index
+                    }
                   }
                 }
               }
@@ -305,20 +214,16 @@ Scope {
 
             Rectangle {
               Layout.fillWidth: true
-              height: 1
+              Layout.preferredHeight: 1
               color: Theme.border
               opacity: 0.6
             }
 
             RowLayout {
-              Layout.fillWidth: true
               Layout.alignment: Qt.AlignHCenter
               spacing: 8
-
-              Item { Layout.fillWidth: true }
-
               Text {
-                text: ""
+                text: "\uf017"
                 color: Theme.fg
                 opacity: 0.55
                 font.family: Theme.nerdFont
@@ -331,8 +236,6 @@ Scope {
                 font.family: Theme.monoFont
                 font.pixelSize: 11
               }
-
-              Item { Layout.fillWidth: true }
             }
           }
         }

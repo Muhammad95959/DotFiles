@@ -216,7 +216,7 @@ def install_deps():
     if not have_deps():
         missing = [m for m in ("ctranslate2", "sentencepiece") if not _have(m)]
         print("\nERROR: still not importable: %s" % ", ".join(missing), file=sys.stderr)
-        print("       expected these to be present in /usr/lib/python3.14/site-packages", file=sys.stderr)
+        print("       check that they landed in this interpreter's site-packages", file=sys.stderr)
         return 1
     print("\nEngine installed.")
     return 0

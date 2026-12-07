@@ -1,8 +1,10 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQml.Models
 
 import Quickshell
 import Quickshell.Io
+import Quickshell.Networking
 import Quickshell.Services.Pipewire
 import Quickshell.Wayland
 
@@ -11,15 +13,20 @@ import "../common"
 Scope {
   id: osdRoot
 
-  property bool opened: false
-  property string icon: ""
+  property bool opened: false   // content should be visible
+  property bool mapped: false   // layer surface is mapped; kept up during fade-out
+  property string icon: ""
   property string message: ""
   property int value: 0
   property int maxValue: 100
   property bool hasProgress: true
+  property bool connecting: false
+  property int _iconFrame: 0
+  readonly property var _wifiFrames: ["󰤟", "󰤢", "󰤥", "󰤢"]
   property int duration: 1400
   property string iconKey: ""
   property bool mutedTint: false
+  property bool networkOsd: true
 
   PwObjectTracker { objects: [ Pipewire.defaultAudioSink, Pipewire.defaultAudioSource ] }
 
@@ -36,6 +43,11 @@ Scope {
     if (n === "microphone-muted" || n === "mic-muted" || n === "mic-off") return "󰍭"
     if (n === "microphone" || n === "mic") return "󰍬"
     if (n === "keyboard") return "󰌌"
+    if (n === "wifi" || n === "network-wireless") return "󰤨"
+    if (n === "wifi-off" || n === "network-wireless-off") return "󰤭"
+    if (n === "ethernet" || n === "wired") return "󰈀"
+    if (n === "network" || n === "internet") return "󰖟"
+    if (n === "network-off" || n === "no-internet") return "󰖟"
     if (n === "brightness" || n === "display") {
       if (percent <= 33) return "󰃞"
       if (percent <= 66) return "󰃟"
@@ -51,12 +63,69 @@ Scope {
     return ""
   }
 
-  // lockkeys.py reports instantly; the sysfs poll below is only a fallback
+  function isMutedIcon(key) {
+    return key === "volume-muted" || key === "mic-muted" || key === "microphone-muted"
+  }
+
+  // Typed presentation entry point. null value = no progress bar.
+  function present(iconName, text, progressValue, maxV, dur) {
+    const hasProg = progressValue !== null && progressValue !== undefined
+    const max = hasProg ? Math.max(1, Math.round(maxV || 100)) : 100
+    const val = hasProg ? Math.max(0, Math.min(max, Math.round(progressValue))) : 0
+    const pct = hasProg ? Math.round(val * 100 / max) : -1
+    const label = String(text === null || text === undefined ? "" : text)
+
+    iconKey = String(iconName || "").toLowerCase()
+    maxValue = max
+    value = val
+    hasProgress = hasProg
+    connecting = false
+    mutedTint = isMutedIcon(iconKey)
+    message = hasProg ? (label !== "" ? label : val + "%") : label
+    icon = iconFor(iconName, pct)
+    duration = Math.max(0, Math.round(dur === undefined ? 1400 : dur))
+
+    opened = true
+    mapped = true
+    unmapTimer.stop()
+    if (duration > 0) hideTimer.restart()
+    else hideTimer.stop()
+  }
+
+  function presentConnecting(iconName, text, dur) {
+    _iconFrame = 0
+    present(iconName, text, null, 100, dur === undefined ? 8000 : dur)
+    connecting = true
+  }
+
+  // String-based API kept for IPC and the JSON `open()` payload.
+  function show(iconName, rawMessage, rawValue, rawMax, rawProgressText, rawDuration) {
+    const msg = rawMessage === undefined || rawMessage === null ? "" : String(rawMessage)
+    const hasRaw = rawValue !== undefined && rawValue !== null && String(rawValue) !== ""
+    const parsed = hasRaw ? parseInt(rawValue, 10) : NaN
+    const useProgress = hasRaw && !isNaN(parsed) && msg === ""
+    const text = useProgress
+      ? (rawProgressText === undefined || rawProgressText === null ? "" : String(rawProgressText))
+      : msg
+    const max = parseInt(rawMax, 10)
+    const dur = parseInt(rawDuration, 10)
+    present(iconName, text, useProgress ? parsed : null, isNaN(max) ? 100 : max, isNaN(dur) ? 1400 : dur)
+  }
+
+  function toInt(v) {
+    const n = parseInt(v, 10)
+    return isNaN(n) ? 0 : n
+  }
+
+  // ── Lock keys ──────────────────────────────────────────────────────
+  // lockkeys.py reports instantly; the sysfs poll below is only a fallback.
   property bool capsOn: false
   property bool numOn: false
   property bool _capsInit: false
   property bool _numInit: false
+  property int lockRetries: 0
   property string lockScriptPath: Quickshell.env("HOME") + "/.config/quickshell/modules/osd/lockkeys.py"
+
   Process {
     id: lockProc
     running: true
@@ -69,6 +138,7 @@ Scope {
           osdRoot.numOn = parts[4] === "1"
           osdRoot._capsInit = true
           osdRoot._numInit = true
+          osdRoot.lockRetries = 0
           return
         }
         if (parts[0] === "caps" && parts.length >= 2) {
@@ -91,7 +161,10 @@ Scope {
       onRead: data => console.warn("lockkeys:", String(data || "").trim())
     }
     onExited: exitCode => {
-      console.warn("lockkeys: daemon exited code=" + exitCode + " — retrying (in input group? check `groups | grep input`)")
+      const delay = Math.min(60000, 2000 * Math.pow(2, Math.min(osdRoot.lockRetries, 5)))
+      osdRoot.lockRetries = Math.min(osdRoot.lockRetries + 1, 6)
+      console.warn("lockkeys: daemon exited code=" + exitCode + " — retrying in " + Math.round(delay / 1000) + "s (in input group? check `groups | grep input`)")
+      lockRestartTimer.interval = delay
       lockRestartTimer.restart()
     }
   }
@@ -128,53 +201,25 @@ Scope {
       }
     }
   }
-  Timer { interval: 3000; running: true; repeat: true; triggeredOnStart: true; onTriggered: { capsProc.running = true; numProc.running = true } }
+  // Poll only when the evdev daemon is unavailable, so the healthy path is idle.
+  Timer {
+    interval: 5000
+    running: true
+    repeat: true
+    triggeredOnStart: true
+    onTriggered: {
+      if (lockProc.running) return
+      if (!capsProc.running) capsProc.running = true
+      if (!numProc.running) numProc.running = true
+    }
+  }
 
   function showLock(on, onIcon, offIcon, label) {
-    show(on ? onIcon : offIcon, label, "", "", "", "1300")
+    present(on ? onIcon : offIcon, label, null, 100, 1300)
     mutedTint = !on
   }
   function showCaps(on) { showLock(on, "caps-on", "caps-off", "Caps Lock") }
   function showNum(on) { showLock(on, "num-on", "num-off", "Num Lock") }
-
-  function show(iconName, rawMessage, rawValue, rawMax, rawProgressText, rawDuration) {
-    let maxV = Math.max(1, parseInt(rawMax || "100", 10))
-    if (isNaN(maxV)) maxV = 100
-    let parsed = parseInt(rawValue || "0", 10)
-    const hasProg = rawValue !== "" && !isNaN(parsed) && (rawMessage === "" || rawMessage === undefined)
-    let val = hasProg ? Math.max(0, Math.min(maxV, parsed)) : 0
-    let pct = hasProg ? Math.round(val * 100 / maxV) : -1
-    let dur = parseInt(rawDuration || "1400", 10)
-    if (isNaN(dur)) dur = 1400
-
-    iconKey = String(iconName || "").toLowerCase()
-    maxValue = maxV
-    hasProgress = hasProg
-    value = val
-    mutedTint = (iconKey === "volume-muted" || iconKey === "mic-muted" || iconKey === "microphone-muted")
-    let displayPct = hasProg ? (maxV === 150 ? val : pct) : -1
-    let isCaps = iconKey.includes("caps")
-    let isNum = iconKey.includes("num")
-    if (isCaps || isNum) {
-      message = String(rawMessage || "")
-      hasProgress = false
-      mutedTint = false
-    } else if (iconKey === "volume-muted" || iconKey === "mic-muted" || iconKey === "microphone-muted") {
-      hasProgress = true
-      message = displayPct + "%"
-    } else {
-      message = String(rawMessage || (hasProg ? (rawProgressText || displayPct + "%") : ""))
-    }
-    let stepPct = hasProg ? (maxV === 150 ? Math.round(val * 100 / 150) : pct) : -1
-    if (iconKey === "brightness" || iconKey === "display") stepPct = pct
-    if (iconKey === "volume" || iconKey === "volume-muted") stepPct = Math.round(val * 100 / 150)
-    if (iconKey === "mic" || iconKey === "mic-muted" || iconKey === "microphone" || iconKey === "microphone-muted") stepPct = pct
-    icon = iconFor(iconName, isCaps || isNum ? -1 : stepPct)
-    duration = Math.max(0, dur)
-    opened = true
-    if (duration > 0) hideTimer.restart()
-    else hideTimer.stop()
-  }
 
   function open(payloadJson) {
     try {
@@ -182,8 +227,12 @@ Scope {
       show(p.icon || "", p.message || "", p.value === undefined ? "" : String(p.value), p.max === undefined ? "100" : String(p.max), p.progressText || "", p.duration === undefined ? "1400" : String(p.duration))
     } catch (e) { console.warn("OSD open parse failed:", e) }
   }
-  function close() { opened = false }
+  function close() {
+    opened = false
+    if (mapped) unmapTimer.restart()
+  }
 
+  // ── Audio ──────────────────────────────────────────────────────────
   property int _lastVol: -1
   property bool _lastMuted: false
   property bool _initialized: false
@@ -212,8 +261,7 @@ Scope {
     if (!_initialized) { _lastVol = vol; _lastMuted = muted; _initialized = true; return }
     if (vol !== _lastVol || muted !== _lastMuted) {
       _lastVol = vol; _lastMuted = muted
-      if (muted) show("volume-muted", "", String(Math.min(vol,150)), "150", "", "1400")
-      else show("volume", "", String(Math.min(vol,150)), "150", "", "1400")
+      present(muted ? "volume-muted" : "volume", "", vol, 150, 1400)
     }
   }
   function micChanged() {
@@ -224,37 +272,145 @@ Scope {
     if (!_micInitialized) { _lastMicVol = vol; _lastMicMuted = muted; _micInitialized = true; return }
     if (vol !== _lastMicVol || muted !== _lastMicMuted) {
       _lastMicVol = vol; _lastMicMuted = muted
-      if (muted) show("mic-muted", "", String(vol), "100", "", "1400")
-      else show("mic", "", String(vol), "100", "", "1400")
+      present(muted ? "mic-muted" : "mic", "", vol, 100, 1400)
     }
   }
   function showBrightness(pct) {
-    const v = Math.max(0, Math.min(100, parseInt(pct,10)||0))
-    show("brightness", "", String(v), "100", "", "1400")
+    present("brightness", "", Math.max(0, Math.min(100, parseInt(pct, 10) || 0)), 100, 1400)
   }
 
-  Timer { id: hideTimer; interval: osdRoot.duration; onTriggered: osdRoot.opened = false }
+  // ── Networking ─────────────────────────────────────────────────────
+  // All event-driven through NetworkManager; no polling or subprocesses.
+  property var _netStates: ({})
+  property int _lastConnectivity: -1
+  property bool _netReady: false
+
+  Timer {
+    interval: 2500
+    running: true
+    onTriggered: osdRoot._netReady = true
+  }
+
+  Component.onCompleted: {
+    const ds = Networking.devices.values
+    for (let i = 0; i < ds.length; i++) osdRoot._netStates[ds[i].name] = ds[i].state
+    osdRoot._lastConnectivity = Networking.connectivity
+  }
+
+  Instantiator {
+    model: Networking.devices
+    delegate: Connections {
+      required property var modelData
+      target: modelData
+      Component.onCompleted: osdRoot._netStates[modelData.name] = modelData.state
+      function onStateChanged() { osdRoot.networkDeviceChanged(modelData) }
+    }
+  }
+
+  Connections {
+    target: Networking
+    function onWifiEnabledChanged() {
+      if (!osdRoot._netReady || !osdRoot.networkOsd) return
+      if (Networking.wifiEnabled) osdRoot.present("wifi", "Wi-Fi on", null, 100, 1600)
+      else osdRoot.present("wifi-off", "Wi-Fi off", null, 100, 1600)
+    }
+    function onConnectivityChanged() { osdRoot.networkConnectivityChanged() }
+  }
+
+  function networkDeviceName(dev) {
+    if (dev.type !== DeviceType.Wifi || !dev.networks) return ""
+    const nets = dev.networks.values
+    let connecting = ""
+    for (let i = 0; i < nets.length; i++) {
+      const n = nets[i]
+      if (n.connected && n.name) return n.name
+      if (connecting === "" && n.state === ConnectionState.Connecting && n.name) connecting = n.name
+    }
+    return connecting
+  }
+
+  function networkDeviceChanged(dev) {
+    const key = dev.name || ""
+    const prev = osdRoot._netStates[key]
+    osdRoot._netStates[key] = dev.state
+    if (!osdRoot._netReady || !osdRoot.networkOsd || prev === dev.state) return
+
+    const isWifi = dev.type === DeviceType.Wifi
+    const isWired = dev.type === DeviceType.Wired
+    if (!isWifi && !isWired) return
+
+    const iconName = isWifi ? "wifi" : "ethernet"
+    const label = isWifi ? (networkDeviceName(dev) || "Wi-Fi") : "Ethernet"
+
+    switch (dev.state) {
+    case ConnectionState.Connecting:
+      osdRoot.presentConnecting(iconName, "Connecting…", 8000)
+      break
+    case ConnectionState.Connected:
+      osdRoot.present(iconName, label, null, 100, 1800)
+      break
+    case ConnectionState.Disconnecting:
+      osdRoot.presentConnecting(iconName, "Disconnecting…", 4000)
+      break
+    case ConnectionState.Disconnected:
+      osdRoot.present(isWifi ? "wifi-off" : "network-off", "Disconnected", null, 100, 1800)
+      osdRoot.mutedTint = true
+      break
+    }
+  }
+
+  function hasConnectedDevice() {
+    const ds = Networking.devices.values
+    for (let i = 0; i < ds.length; i++) if (ds[i].connected) return true
+    return false
+  }
+
+  function networkConnectivityChanged() {
+    const c = Networking.connectivity
+    if (osdRoot._lastConnectivity === c) return
+    const prev = osdRoot._lastConnectivity
+    osdRoot._lastConnectivity = c
+    if (!osdRoot._netReady || !osdRoot.networkOsd || prev === -1) return
+    // A dead link already raises its own "disconnected" OSD.
+    if (!hasConnectedDevice()) return
+
+    if (c === NetworkConnectivity.None) {
+      osdRoot.present("network-off", "No internet", null, 100, 2200)
+      osdRoot.mutedTint = true
+    } else if (c === NetworkConnectivity.Portal) {
+      osdRoot.present("network", "Sign in to network", null, 100, 2600)
+    }
+  }
+
+  Timer {
+    interval: 140
+    repeat: true
+    running: osdRoot.opened && osdRoot.connecting && osdRoot.iconKey === "wifi"
+    onTriggered: osdRoot._iconFrame = (osdRoot._iconFrame + 1) % osdRoot._wifiFrames.length
+  }
+  Timer { id: hideTimer; interval: osdRoot.duration; onTriggered: osdRoot.close() }
+  Timer { id: unmapTimer; interval: 180; onTriggered: { if (!osdRoot.opened) osdRoot.mapped = false } }
 
   IpcHandler {
     target: "osd"
     function show(payloadJson: string): string { osdRoot.open(payloadJson); return "ok" }
     function close(): string { osdRoot.close(); return "ok" }
-    function state(): string { return osdRoot.opened?"open":"closed" }
+    function state(): string { return osdRoot.opened ? "open" : "closed" }
     function ping(): string { return "ok" }
-    function volume(level: string): string { osdRoot.show("volume","",level,"150","","1400"); return "ok" }
+    function volume(level: string): string { osdRoot.present("volume", "", osdRoot.toInt(level), 150, 1400); return "ok" }
     function brightness(level: string): string { osdRoot.showBrightness(level); return "ok" }
-    function muted(): string { osdRoot.show("volume-muted","",String(_lastVol>=0?_lastVol:0),"150","","1400"); return "ok" }
-    function mic(level: string): string { osdRoot.show("mic","",level,"100","","1400"); return "ok" }
-    function micmuted(): string { osdRoot.show("mic-muted","",String(_lastMicVol>=0?_lastMicVol:0),"100","","1400"); return "ok" }
+    function muted(): string { osdRoot.present("volume-muted", "", osdRoot._lastVol >= 0 ? osdRoot._lastVol : 0, 150, 1400); return "ok" }
+    function mic(level: string): string { osdRoot.present("mic", "", osdRoot.toInt(level), 100, 1400); return "ok" }
+    function micmuted(): string { osdRoot.present("mic-muted", "", osdRoot._lastMicVol >= 0 ? osdRoot._lastMicVol : 0, 100, 1400); return "ok" }
     function caps(state: string): string {
-      const on = String(state||"").toLowerCase()
-      const isOn = on==="on"||on==="1"||on==="true"
-      osdRoot.showCaps(isOn); return "ok"
+      const on = String(state || "").toLowerCase()
+      osdRoot.showCaps(on === "on" || on === "1" || on === "true")
+      return "ok"
     }
     function num(state: string): string {
-      const on = String(state||"").toLowerCase()
-      const isOn = on==="on"||on==="1"||on==="true"
-      osdRoot.showNum(isOn); return "ok"
+      const on = String(state || "").toLowerCase()
+      osdRoot.showNum(on === "on" || on === "1" || on === "true")
+      return "ok"
     }
   }
 
@@ -263,17 +419,17 @@ Scope {
     PanelWindow {
       required property var modelData
       screen: modelData
-      visible: osdRoot.opened
+      visible: osdRoot.mapped
       color: "transparent"
       WlrLayershell.namespace: "quickshell-osd"
       WlrLayershell.layer: WlrLayer.Overlay
       WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
       exclusionMode: ExclusionMode.Ignore
-      anchors { top:true; bottom:true; left:true; right:true }
+      anchors { top: true; bottom: true; left: true; right: true }
       mask: Region {}
 
       Rectangle {
-        width: osdRoot.hasProgress ? Math.max(340, row.implicitWidth + 32) : Math.max(260, row.implicitWidth + 32)
+        width: osdRoot.hasProgress ? Math.max(280, row.implicitWidth + 32) : Math.max(240, row.implicitWidth + 32)
         height: 72
         radius: Theme.radiusLg
         color: Qt.alpha(Theme.bg, 0.867)
@@ -282,8 +438,8 @@ Scope {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 48
-        opacity: osdRoot.opened?1:0
-        Behavior on opacity { NumberAnimation { duration:140; easing.type:Easing.OutCubic } }
+        opacity: osdRoot.opened ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
 
         Row {
           id: row
@@ -291,7 +447,9 @@ Scope {
           spacing: 16
 
           Text {
-            text: osdRoot.icon
+            text: osdRoot.connecting && osdRoot.iconKey === "wifi"
+                  ? osdRoot._wifiFrames[osdRoot._iconFrame]
+                  : osdRoot.icon
             color: osdRoot.mutedTint ? Qt.alpha(Theme.fg, 0.45) : Theme.fg
             font.family: Theme.nerdFont
             font.pixelSize: 28
@@ -302,7 +460,7 @@ Scope {
 
           Rectangle {
             visible: osdRoot.hasProgress
-            width: 160
+            width: 132
             height: 6
             radius: 3
             color: Qt.alpha(Theme.fg, 0.22)
@@ -313,7 +471,7 @@ Scope {
               width: {
                 if (!osdRoot.hasProgress) return 0
                 if (osdRoot.maxValue === 150) {
-                  const pct100 = 100/150 * parent.width
+                  const pct100 = 100 / 150 * parent.width
                   const filled = parent.width * (osdRoot.value / osdRoot.maxValue)
                   return Math.min(filled, pct100)
                 }
@@ -321,16 +479,16 @@ Scope {
               }
               radius: 3
               color: osdRoot.mutedTint ? Qt.alpha(Theme.fg, 0.45) : Theme.fg
-              Behavior on width { enabled: osdRoot.opened; NumberAnimation { duration:140; easing.type:Easing.OutCubic } }
+              Behavior on width { enabled: osdRoot.opened; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
             }
             Rectangle {
-              visible: osdRoot.hasProgress && osdRoot.maxValue===150 && osdRoot.value>100
+              visible: osdRoot.hasProgress && osdRoot.maxValue === 150 && osdRoot.value > 100
               height: parent.height
-              width: parent.width * (Math.max(0, osdRoot.value-100) / osdRoot.maxValue)
+              width: parent.width * (Math.max(0, osdRoot.value - 100) / osdRoot.maxValue)
               x: parent.width * (100 / 150)
               radius: 3
               color: osdRoot.mutedTint ? Qt.alpha(Theme.fg, 0.25) : Theme.urgent
-              Behavior on width { enabled: osdRoot.opened; NumberAnimation { duration:140; easing.type:Easing.OutCubic } }
+              Behavior on width { enabled: osdRoot.opened; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
             }
           }
 
@@ -341,7 +499,7 @@ Scope {
             font.family: Theme.monoFont
             font.pixelSize: 15
             font.bold: true
-            width: 36
+            width: Math.min(220, Math.max(36, implicitWidth))
             horizontalAlignment: Text.AlignRight
             elide: Text.ElideRight
             anchors.verticalCenter: parent.verticalCenter

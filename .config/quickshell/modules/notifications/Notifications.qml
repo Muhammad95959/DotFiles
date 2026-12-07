@@ -16,6 +16,7 @@ Scope {
 
   readonly property int notifWidth: 420
   readonly property int notifMaxHeight: 420
+  readonly property int maxTracked: 20
   readonly property int outerMargin: 20
   readonly property int paddingV: 12
   readonly property int paddingH: 12
@@ -24,11 +25,12 @@ Scope {
   readonly property int maxIconSize: 32
   readonly property int spacingInner: 10
   readonly property int actionSpacing: 8
+  readonly property string uiFont: "sans-serif"
+  readonly property bool debug: false
 
   readonly property color bgColor: Qt.alpha(Theme.bg, 0.867)
   readonly property color textColor: Theme.fg
   readonly property color borderDefault: Qt.alpha(Theme.fg, 0.867)
-  readonly property color borderActionable: Qt.alpha(Theme.fg, 0.867)
   readonly property color borderUrgent: Qt.alpha(Theme.urgent, 0.867)
   readonly property color progressColor: Qt.alpha(Theme.fg, 0.55)
   readonly property color actionBg: Theme.surface
@@ -40,44 +42,45 @@ Scope {
 
   property bool dnd: false
 
-  function borderFor(notif) : color {
-    if (notif.urgency === NotificationUrgency.Critical)
-      return borderUrgent
-    // quickshell has no High enum, so check the hint too.
-    if (notif.hints["urgency"] === 2)
-      return borderUrgent
-    if (notif.actions.length > 0)
-      return borderActionable
-    return borderDefault
+  function isCritical(notif): bool {
+    return notif.urgency === NotificationUrgency.Critical
   }
 
-  function effectiveTimeout(notif) : int {
-    if (notif.urgency === NotificationUrgency.Critical)
-      return 0
-    if (notif.hints["urgency"] === 2)
-      return 0
-    let t = notif.expireTimeout
-    if (notif.actions.length > 0) {
-      if (t === -1 || t === 0) return 30000
-      if (t === 5000) return 30000
-      return t
-    }
-    if (t === -1 || t === undefined || isNaN(t)) return 5000
-    if (t === 0) return 5000
-    return t
+  function borderFor(notif): color {
+    return isCritical(notif) ? borderUrgent : borderDefault
+  }
+
+  // Quickshell forwards the D-Bus expire_timeout verbatim in milliseconds even
+  // though its docs say seconds (-1 = client default, 0 = never expire). Client
+  // defaults and explicit "never" both fall back to a local timeout so cards
+  // cannot pile up, and actionable notifications get a grace period.
+  function effectiveTimeout(notif): int {
+    if (isCritical(notif)) return 0
+    const t = notif.expireTimeout
+    if (notif.actions.length > 0) return t > 0 && t !== 5000 ? t : 30000
+    return t > 0 ? t : 5000
+  }
+
+  function dismissWhere(pred) {
+    // values is backed by the live model, so iterate a snapshot: dismissing
+    // shrinks it and would otherwise skip every other notification.
+    const vals = server.trackedNotifications.values.slice()
+    for (let i = 0; i < vals.length; i++)
+      if (!pred || pred(vals[i])) vals[i].dismiss()
   }
 
   function dismissAll() {
-    const vals = server.trackedNotifications.values.slice()
-    for (let i = 0; i < vals.length; i++)
-      vals[i].dismiss()
+    dismissWhere(null)
   }
 
   function dismissByApp(appName: string) {
+    dismissWhere(n => n.appName === appName)
+  }
+
+  function enforceTrackLimit() {
     const vals = server.trackedNotifications.values.slice()
-    for (let i = 0; i < vals.length; i++)
-      if (vals[i].appName === appName)
-        vals[i].dismiss()
+    for (let i = 0; i < vals.length - maxTracked; i++)
+      vals[i].dismiss()
   }
 
   readonly property string whatsappDesktopEntry: "brave-hnpfjngllnobngcgfapefoaidbinmjnm-Default"
@@ -87,7 +90,7 @@ Scope {
   readonly property var runtimeMarkers: ["chrome", "chromium", "brave", "helium", "electron", "edge", "opera", "vivaldi", "asar", "--app-id"]
 
   function matchesRuntime(s): bool {
-    const v = (s || "").toLowerCase()
+    const v = String(s || "").toLowerCase()
     if (v.length === 0) return false
     for (let i = 0; i < runtimeMarkers.length; i++)
       if (v.includes(runtimeMarkers[i])) return true
@@ -99,16 +102,66 @@ Scope {
     if (matchesRuntime(notif.desktopEntry)) return true
     if (matchesRuntime(notif.appIcon)) return true
     const h = notif.hints || {}
-    const keys = ["desktop-entry", "desktop_entry", "app-id", "app_id"]
-    for (let i = 0; i < keys.length; i++)
-      if (matchesRuntime(h[keys[i]])) return true
+    return matchesRuntime(h["desktop-entry"])
+      || matchesRuntime(h["desktop_entry"])
+      || matchesRuntime(h["app-id"])
+      || matchesRuntime(h["app_id"])
+  }
+
+  // Only sender identity is trusted here; a body that merely mentions WhatsApp
+  // must not redirect focus to the Brave PWA.
+  function isWhatsappNotification(notif): bool {
+    const h = notif.hints || {}
+    const probes = [
+      notif.appName,
+      notif.summary,
+      notif.desktopEntry,
+      h["desktop-entry"],
+      h["desktop_entry"],
+      h["app-id"],
+      h["app_id"]
+    ]
+    for (let i = 0; i < probes.length; i++) {
+      const s = probes[i]
+      if (s && String(s).toLowerCase().includes("whatsapp")) return true
+    }
     return false
+  }
+
+  function hintString(hints, keys): string {
+    const h = hints || {}
+    for (let i = 0; i < keys.length; i++) {
+      const v = h[keys[i]]
+      if (v === undefined || v === null) continue
+      const s = String(v)
+      if (s.length > 0) return s
+    }
+    return ""
+  }
+
+  // Notification images are usually absolute paths, icon strings are usually
+  // theme names; both may end up in the same Image.source.
+  function resolveIcon(src): string {
+    if (!src) return ""
+    if (src.startsWith("/") || src.startsWith("file:")
+        || src.startsWith("image:") || src.startsWith("data:")) return src
+    const p = Quickshell.iconPath(src, true)
+    return p && p.length > 0 ? p : src
+  }
+
+  function escapeLuaString(s): string {
+    return String(s).replace(/\\/g, "\\\\").replace(/"/g, "\\\"")
+  }
+
+  function titleOf(t): string {
+    const ipc = t.lastIpcObject || {}
+    return ((ipc.title || t.title || "") + "").toLowerCase()
   }
 
   function toplevelScore(t, lowerDe: string, isWhatsapp: bool): int {
     const ipc = t.lastIpcObject || {}
     const cls = (ipc.class || ipc.initialClass || (t.wayland ? t.wayland.appId : "") || "").toLowerCase()
-    const title = ((ipc.title || t.title || "") + "").toLowerCase()
+    const title = titleOf(t)
     if (cls.length === 0 && title.length === 0) return -1
     const shortDe = lowerDe.replace("-default", "")
     const shortCls = cls.replace("-default", "")
@@ -126,12 +179,11 @@ Scope {
   }
 
   function findBestToplevel(desktopEntry: string, isWhatsapp: bool) {
-    let toplevels = []
-    try { toplevels = Hyprland.toplevels.values } catch (e) { toplevels = [] }
-    let best = null
-    let bestScore = -1
+    const toplevels = Hyprland.toplevels.values
     const lowerDe = (desktopEntry || "").toLowerCase()
     const whatsappLower = whatsappDesktopEntry.toLowerCase()
+    let best = null
+    let bestScore = -1
     for (let i = 0; i < toplevels.length; i++) {
       const t = toplevels[i]
       let s = toplevelScore(t, lowerDe, isWhatsapp)
@@ -144,109 +196,103 @@ Scope {
         best = t
       }
     }
-    if (isWhatsapp && best) {
-      const ipc = best.lastIpcObject || {}
-      const cls = (ipc.class || ipc.initialClass || (best.wayland ? best.wayland.appId : "") || "")
-      if (cls.includes("new-tab-page")) {
-        // try second best that is not new-tab-page
-        let second = null
-        let secondScore = -1
-        for (let i = 0; i < toplevels.length; i++) {
-          const t = toplevels[i]
-          if (t === best) continue
-          const s = toplevelScore(t, whatsappLower, true)
-          if (s > secondScore) { secondScore = s; second = t }
+    // A browser "new tab" window scores as the PWA class; prefer the real app window.
+    if (isWhatsapp && best && titleOf(best).includes("new tab")) {
+      let second = null
+      let secondScore = -1
+      for (let i = 0; i < toplevels.length; i++) {
+        const t = toplevels[i]
+        if (t === best || titleOf(t).includes("new tab")) continue
+        const s = toplevelScore(t, whatsappLower, true)
+        if (s > secondScore) {
+          secondScore = s
+          second = t
         }
-        if (second && secondScore >= 85) return second
       }
+      if (second && secondScore >= 85) return second
     }
     return bestScore >= 60 ? best : null
   }
 
-  // Falls back to window focus when no "default" action exists (e.g. WhatsApp Web PWA).
-  function focusWindowForDesktopEntry(desktopEntry: string, isWhatsapp: bool): bool {
-    if (!desktopEntry || desktopEntry.length === 0) return false
-    const candidate = findBestToplevel(desktopEntry, isWhatsapp)
-    if (candidate) {
-      const ipc = candidate.lastIpcObject || {}      const wsName = (candidate.workspace ? candidate.workspace.name : "") || ipc.workspace || ""
-      const isSpecial = wsName.startsWith("special:")
-      if (isSpecial) {
-        let targetWs = "1"
-        try {
-          const fw = Hyprland.focusedWorkspace
-          if (fw && fw.id) targetWs = String(fw.id)
-          else {
-            const mon = Hyprland.monitorFor(Quickshell.screens[0])
-            if (mon && mon.activeWorkspace && mon.activeWorkspace.id) targetWs = String(mon.activeWorkspace.id)
-          }
-        } catch (e) {}
-        Quickshell.execDetached(["hyprctl", "dispatch", "movetoworkspace", targetWs + ",address:" + candidate.address])
-        Quickshell.execDetached(["sh", "-c", "sleep 0.05; hyprctl dispatch focuswindow address:" + candidate.address + "; hyprctl dispatch bringactivetotop address:" + candidate.address])
-      } else {
-        Quickshell.execDetached(["hyprctl", "dispatch", "focuswindow", "address:" + candidate.address])
-        Quickshell.execDetached(["hyprctl", "dispatch", "bringactivetotop", "address:" + candidate.address])
-      }
-      console.log("[notifications] focusWindowForDesktopEntry", desktopEntry, "->", candidate.address, (ipc.class || ""), wsName)
-      return true
-    }
-    // Fallback: ask Hyprland to focus by class directly
-    console.log("[notifications] focusWindowForDesktopEntry fallback class:", desktopEntry)
-    Quickshell.execDetached(["hyprctl", "dispatch", "focuswindow", "class:" + desktopEntry])
-    return true
+  function dispatchFocus(address: string) {
+    Hyprland.dispatch('hl.dsp.focus({ window = "address:' + escapeLuaString(address) + '" })')
+    Hyprland.dispatch("hl.dsp.window.bring_to_top()")
   }
 
-  function activateNotification(notif): bool {
-    const summary = (notif.summary || "").toLowerCase()
-    const body = (notif.body || "").toLowerCase()
-    const app = (notif.appName || "").toLowerCase()
-    const isWhatsapp = app.includes("whatsapp") || summary.includes("whatsapp") || body.includes("whatsapp")
+  function dispatchMoveToWorkspace(address: string, ws: string) {
+    Hyprland.dispatch('hl.dsp.window.move({ window = "address:' + escapeLuaString(address)
+      + '", workspace = "' + escapeLuaString(ws) + '", follow = true })')
+  }
+
+  function activeNormalWorkspace(): string {
+    const fw = Hyprland.focusedWorkspace
+    if (fw && fw.id > 0) return String(fw.id)
+    const mon = Screens.monitorFor(Screens.focusedScreen())
+    if (mon && mon.activeWorkspace && mon.activeWorkspace.id > 0) return String(mon.activeWorkspace.id)
+    return "1"
+  }
+
+  // Falls back to window focus when no "default" action exists (e.g. WhatsApp Web PWA).
+  function focusWindowForDesktopEntry(desktopEntry: string, isWhatsapp: bool) {
+    if (!desktopEntry || desktopEntry.length === 0) return
+    const candidate = findBestToplevel(desktopEntry, isWhatsapp)
+    if (candidate) {
+      const ipc = candidate.lastIpcObject || {}
+      const wsName = String((candidate.workspace ? candidate.workspace.name : "") || ipc.workspace || "")
+      if (wsName.startsWith("special:"))
+        dispatchMoveToWorkspace(candidate.address, activeNormalWorkspace())
+      dispatchFocus(candidate.address)
+      if (root.debug) console.log("[notifications] focus", desktopEntry, "->", candidate.address, ipc.class || "", wsName)
+      return
+    }
+    if (root.debug) console.log("[notifications] focus fallback class:", desktopEntry)
+    Hyprland.dispatch('hl.dsp.focus({ window = "class:' + escapeLuaString(desktopEntry) + '" })')
+  }
+
+  function activateNotification(notif) {
+    const isWhatsapp = isWhatsappNotification(notif)
     const isRuntime = isRuntimeNotification(notif)
-    if (isWhatsapp || isRuntime) {
+    if (root.debug) {
       console.log("[notifications] activate", JSON.stringify({
-        appName: notif.appName, summary: notif.summary, body: (notif.body || "").slice(0,120),
-        desktopEntry: notif.desktopEntry, hints: notif.hints, actions: notif.actions.map(a => a.identifier)
+        appName: notif.appName,
+        summary: notif.summary,
+        body: (notif.body || "").slice(0, 120),
+        desktopEntry: notif.desktopEntry,
+        hints: notif.hints,
+        actions: notif.actions.map(a => a.identifier)
       }))
     }
+
     for (let i = 0; i < notif.actions.length; i++) {
       if (notif.actions[i].identifier === "default") {
-        console.log("[notifications] invoke default for", notif.appName)
+        // invoke() closes the notification unless it is resident.
         notif.actions[i].invoke()
-        notif.dismiss()
-        return true
+        return
       }
     }
+
     let de = notif.desktopEntry || ""
-    if (de.length === 0) {
-      de = notif.hints["desktop-entry"] || notif.hints["desktop_entry"] || notif.hints["app-id"] || notif.hints["app_id"] || ""
-    }
+    if (de.length === 0)
+      de = hintString(notif.hints, ["desktop-entry", "desktop_entry", "app-id", "app_id"])
     if (isWhatsapp) {
-      if (!de.toLowerCase().includes(whatsappAppIdShort)) {
-        de = whatsappDesktopEntry
-      }
-    } else if (de.length === 0) {
-      if (isRuntime) {
-        de = notif.appName
-      }
+      if (!de.toLowerCase().includes(whatsappAppIdShort)) de = whatsappDesktopEntry
+    } else if (de.length === 0 && isRuntime) {
+      de = notif.appName
     }
+
     if (de.length > 0) {
       focusWindowForDesktopEntry(de, isWhatsapp)
       notif.dismiss()
-      return true
+      return
     }
-    // Fallback via sender-pid hint.
-    let pid = notif.hints["sender-pid"]
-    if (pid === undefined) pid = notif.hints["sender_pid"]
-    if (pid === undefined) pid = 0
-    let pidStr = String(pid)
-    if (pid && pidStr !== "0") {
-      console.log("[notifications] fallback pid focus", pidStr)
-      Quickshell.execDetached(["hyprctl", "dispatch", "focuswindow", "pid:" + pidStr])
+
+    const pid = hintString(notif.hints, ["sender-pid", "sender_pid"])
+    if (pid.length > 0 && pid !== "0") {
+      Hyprland.dispatch('hl.dsp.focus({ window = "pid:' + escapeLuaString(pid) + '" })')
       notif.dismiss()
-      return true
+      return
     }
-    console.log("[notifications] no focus target, dismiss only", notif.appName)
     notif.dismiss()
-    return false
   }
 
   NotificationServer {
@@ -268,26 +314,18 @@ Scope {
         return
       }
 
-      if (notification.appName === "power") {
-        const vals = server.trackedNotifications.values.slice()
-        for (let i = 0; i < vals.length; i++) {
-          if (vals[i].appName === "power")
-            vals[i].dismiss()
-        }
-      }
-      
+      if (notification.appName === "power")
+        root.dismissByApp("power")
+
       notification.tracked = true
+      // The model only gains this notification after the handler returns.
+      Qt.callLater(root.enforceTrackLimit)
     }
   }
 
-  // Newest-first view of tracked notifications.
-  property var revModel: {
-    const vals = server.trackedNotifications.values
-    const len = vals.length
-    let r = []
-    for (let i = len - 1; i >= 0; i--) r.push(vals[i])
-    return r
-  }
+  // Newest-first count drives visibility; the list itself consumes the stable
+  // model so existing cards (and their dismiss timers) are never recreated.
+  readonly property int trackedCount: server.trackedNotifications.values.length
 
   Variants {
     model: Quickshell.screens
@@ -295,6 +333,9 @@ Scope {
       id: win
       required property var modelData
       screen: modelData
+
+      readonly property int availableWidth: Math.max(1, (screen ? screen.width : root.notifWidth) - root.outerMargin * 2)
+      readonly property int availableHeight: Math.max(1, (screen ? screen.height : 1080) - Theme.barHeight - root.outerMargin * 2)
 
       color: "transparent"
       exclusionMode: ExclusionMode.Ignore
@@ -304,296 +345,308 @@ Scope {
 
       // Anchored top-right and sized to the notification area so clicks outside pass through.
       anchors { top: true; right: true }
-      // PanelWindow margins inset from screen edges
-      margins { top: Theme.barHeight + root.outerMargin; right: root.outerMargin; bottom: root.outerMargin }
-      implicitWidth: root.notifWidth
-      implicitHeight: Math.min(col.implicitHeight, (win.screen ? win.screen.height : 1080) - Theme.barHeight - root.outerMargin * 2)
-      visible: root.revModel.length > 0
+      margins { top: Theme.barHeight + root.outerMargin; right: root.outerMargin }
+      implicitWidth: Math.min(root.notifWidth, availableWidth)
+      implicitHeight: Math.min(list.contentHeight, availableHeight)
+      visible: root.trackedCount > 0
 
-      Column {
-        id: col
-        width: root.notifWidth
+      ListView {
+        id: list
+        anchors.fill: parent
+        model: server.trackedNotifications
         spacing: 10
+        // Oldest first in the model, newest at the visual top.
+        verticalLayoutDirection: ListView.BottomToTop
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: contentHeight > height
+        cacheBuffer: 2000
 
-        Repeater {
-          model: root.revModel
-          delegate: NotificationCard {
-            required property Notification modelData
-            notif: modelData
-          }
+        // In BottomToTop, the newest item sits at the model end, which the
+        // view exposes as atYBeginning.
+        property bool followNewest: true
+        onCountChanged: if (followNewest) Qt.callLater(positionViewAtEnd)
+        onMovementStarted: followNewest = false
+        onMovementEnded: followNewest = atYBeginning
+
+        delegate: NotificationCard {
+          required property Notification modelData
+          notif: modelData
+          maxCardHeight: win.availableHeight
         }
       }
     }
   }
 
-  component NotificationCard: Item {
+  component NotificationCard: Rectangle {
     id: cardRoot
     required property Notification notif
-    width: root.notifWidth
-    implicitHeight: card.implicitHeight
+    property int maxCardHeight: root.notifMaxHeight
 
-    property int timeoutMs: root.effectiveTimeout(notif)
-    property color borderCol: root.borderFor(notif)
-    property int progressVal: {
+    // The server nulls the model entry before the delegate is destroyed, so every
+    // binding below has to tolerate a null notification.
+    readonly property int timeoutMs: notif ? root.effectiveTimeout(notif) : 0
+    readonly property int progressVal: {
+      if (!notif) return -1
       let v = notif.hints["value"]
       if (v === undefined) v = notif.hints["progress"]
       if (v === undefined) return -1
-      let n = parseInt(v)
+      const n = parseInt(v)
       if (isNaN(n)) return -1
-      if (n < 0) n = 0
-      if (n > 100) n = 100
-      return n
+      return Math.max(0, Math.min(100, n))
+    }
+    readonly property string summaryText: notif ? (notif.summary || "").slice(0, 2000) : ""
+    readonly property string bodyText: notif ? (notif.body || "").slice(0, 4000) : ""
+    readonly property var visibleActions: notif ? notif.actions.filter(a => a.identifier !== "default") : []
+    readonly property string iconSource: notif
+      ? root.resolveIcon(notif.image) || root.resolveIcon(notif.appIcon)
+      : ""
+
+    property double expiresAt: 0
+
+    width: ListView.view ? ListView.view.width : root.notifWidth
+    implicitHeight: Math.min(contentCol.implicitHeight + root.paddingV * 2, maxCardHeight)
+    radius: root.borderRadius
+    color: root.bgColor
+    border.width: root.borderSize
+    border.color: notif ? root.borderFor(notif) : root.borderDefault
+    clip: true
+
+    function armTimer() {
+      if (!notif || timeoutMs <= 0) {
+        dismissTimer.stop()
+        return
+      }
+      expiresAt = Date.now() + timeoutMs
+      dismissTimer.interval = timeoutMs
+      dismissTimer.restart()
+    }
+
+    function pauseTimer() {
+      dismissTimer.stop()
+    }
+
+    function resumeTimer() {
+      if (!notif || timeoutMs <= 0) return
+      const left = expiresAt - Date.now()
+      if (left <= 0) {
+        notif.expire()
+        return
+      }
+      dismissTimer.interval = Math.max(1, Math.round(left))
+      dismissTimer.restart()
+    }
+
+    Component.onCompleted: armTimer()
+    onTimeoutMsChanged: {
+      if (hover.hovered) {
+        expiresAt = Date.now() + timeoutMs
+        dismissTimer.stop()
+      } else {
+        armTimer()
+      }
     }
 
     Timer {
       id: dismissTimer
-      interval: cardRoot.timeoutMs
-      running: cardRoot.timeoutMs > 0
       repeat: false
-      onTriggered: cardRoot.notif.dismiss()
+      onTriggered: {
+        if (cardRoot.notif) cardRoot.notif.expire()
+      }
+    }
+
+    // Passive hover tracking: pausing must not compete with the click/action areas.
+    HoverHandler {
+      id: hover
+      onHoveredChanged: hover.hovered ? cardRoot.pauseTimer() : cardRoot.resumeTimer()
+    }
+
+    // Card click invokes default action (or window-focus fallback); right-click dismisses.
+    MouseArea {
+      anchors.fill: parent
+      acceptedButtons: Qt.LeftButton | Qt.RightButton
+      cursorShape: Qt.PointingHandCursor
+      onClicked: mouse => {
+        if (!cardRoot.notif) return
+        if (mouse.button === Qt.RightButton) cardRoot.notif.dismiss()
+        else root.activateNotification(cardRoot.notif)
+      }
     }
 
     Rectangle {
-      id: card
-      width: root.notifWidth
-      implicitHeight: Math.min(contentCol.implicitHeight + root.paddingV * 2 + (cardRoot.progressVal >= 0 ? 6 : 0), root.notifMaxHeight)
-      radius: root.borderRadius
-      color: root.bgColor
-      border.width: root.borderSize
-      border.color: cardRoot.borderCol
-      clip: true
-
-      // Pause auto-dismiss on hover.
+      width: 18; height: 18
+      radius: 2
+      anchors.top: parent.top
+      anchors.right: parent.right
+      anchors.topMargin: root.paddingV + 2
+      anchors.rightMargin: root.paddingH
+      color: ca.containsMouse ? root.closeHover : "transparent"
+      z: 10
+      Text {
+        anchors.centerIn: parent
+        text: ""
+        color: root.textColor
+        opacity: ca.containsMouse ? 1 : 0.55
+        font.family: Theme.nerdFont
+        font.pixelSize: 10
+      }
       MouseArea {
+        id: ca
         anchors.fill: parent
         hoverEnabled: true
-        acceptedButtons: Qt.NoButton
-        onEntered: {
-          if (dismissTimer.running) dismissTimer.stop()
+        cursorShape: Qt.PointingHandCursor
+        onClicked: {
+          if (cardRoot.notif) cardRoot.notif.dismiss()
         }
-        onExited: {
-          if (cardRoot.timeoutMs > 0) dismissTimer.restart()
+      }
+    }
+
+    ColumnLayout {
+      id: contentCol
+      anchors.top: parent.top
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.topMargin: root.paddingV
+      anchors.leftMargin: root.paddingH
+      anchors.rightMargin: root.paddingH
+      spacing: 6
+
+      RowLayout {
+        Layout.fillWidth: true
+        spacing: root.spacingInner
+        Layout.rightMargin: 26
+
+        IconImage {
+          id: iconImg
+          visible: cardRoot.iconSource.length > 0
+          source: cardRoot.iconSource
+          implicitSize: root.maxIconSize
+          Layout.preferredWidth: root.maxIconSize
+          Layout.preferredHeight: root.maxIconSize
+          Layout.alignment: Qt.AlignTop
         }
-        z: 0
+
+        ColumnLayout {
+          Layout.fillWidth: true
+          spacing: 4
+          Layout.alignment: Qt.AlignTop
+
+          Text {
+            visible: text.length > 0
+            Layout.fillWidth: true
+            text: cardRoot.summaryText
+            color: root.textColor
+            font.family: root.uiFont
+            font.pixelSize: 15
+            font.bold: true
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+            maximumLineCount: 3
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+          }
+
+          Text {
+            visible: text.length > 0
+            Layout.fillWidth: true
+            text: cardRoot.bodyText
+            color: Qt.alpha(root.textColor, 0.92)
+            font.family: root.uiFont
+            font.pixelSize: 14
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+            maximumLineCount: 8
+            elide: Text.ElideRight
+            textFormat: Text.RichText
+            onLinkActivated: link => Qt.openUrlExternally(link)
+          }
+        }
+      }
+
+      Text {
+        visible: (cardRoot.notif ? cardRoot.notif.appName || "" : "").length > 0
+          && (!cardRoot.notif || cardRoot.notif.appName !== cardRoot.notif.summary)
+        Layout.fillWidth: true
+        text: cardRoot.notif ? cardRoot.notif.appName || "" : ""
+        color: Qt.alpha(root.textColor, 0.55)
+        font.family: root.uiFont
+        font.pixelSize: 10
+        elide: Text.ElideRight
+        maximumLineCount: 1
+        textFormat: Text.PlainText
       }
 
       Rectangle {
-        width: 18; height: 18
+        visible: cardRoot.progressVal >= 0
+        Layout.fillWidth: true
+        Layout.preferredHeight: 4
         radius: 2
-        anchors.top: parent.top
-        anchors.right: parent.right
-        anchors.topMargin: root.paddingV + 2
-        anchors.rightMargin: root.paddingH
-        color: ca.containsMouse ? root.closeHover : "transparent"
-        z: 10
-        Text {
-          anchors.centerIn: parent
-          text: ""
-          color: root.textColor
-          opacity: ca.containsMouse ? 1 : 0.55
-          font.family: "Symbols Nerd Font"
-          font.pixelSize: 10
-        }
-        MouseArea {
-          id: ca
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: cardRoot.notif.dismiss()
-        }
-      }
-
-      ColumnLayout {
-        id: contentCol
-        anchors.top: parent.top
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.topMargin: root.paddingV
-        anchors.leftMargin: root.paddingH
-        anchors.rightMargin: root.paddingH
-        anchors.bottomMargin: cardRoot.progressVal >= 0 ? 6 + root.paddingV : root.paddingV
-        spacing: 6
-
-        RowLayout {
-          Layout.fillWidth: true
-          spacing: root.spacingInner
-          Layout.rightMargin: 26
-
-          Item {
-            visible: iconImg.visible
-            Layout.preferredWidth: root.maxIconSize
-            Layout.preferredHeight: root.maxIconSize
-            Layout.alignment: Qt.AlignTop
-
-            IconImage {
-              id: iconImg
-              anchors.fill: parent
-              visible: {
-                let s = cardRoot.notif.image
-                if (s && s.length > 0) return true
-                let a = cardRoot.notif.appIcon
-                if (a && a.length > 0) return true
-                return false
-              }
-              source: {
-                let s = cardRoot.notif.image
-                if (s && s.length > 0) {
-                  if (s.startsWith("/") || s.startsWith("file://"))
-                    return s
-                  let p = Quickshell.iconPath(s, true)
-                  if (p && p.length > 0) return p
-                  return s
-                }
-                let a = cardRoot.notif.appIcon
-                if (a && a.length > 0) {
-                  let p = Quickshell.iconPath(a, true)
-                  return p.length > 0 ? p : a
-                }
-                return ""
-              }
-              implicitSize: root.maxIconSize
-            }
-          }
-
-          ColumnLayout {
-            Layout.fillWidth: true
-            spacing: 4
-            Layout.alignment: Qt.AlignTop
-
-            Text {
-              visible: text.length > 0
-              Layout.fillWidth: true
-              text: cardRoot.notif.summary || ""
-              color: root.textColor
-              font.family: "sans-serif"
-              font.pixelSize: 15
-              font.bold: true
-              wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-              maximumLineCount: 100
-              elide: Text.ElideNone
-              textFormat: Text.PlainText
-            }
-
-            Text {
-              visible: text.length > 0
-              Layout.fillWidth: true
-              text: cardRoot.notif.body || ""
-              color: Qt.alpha(root.textColor, 0.92)
-              font.family: "sans-serif"
-              font.pixelSize: 14
-              wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-              maximumLineCount: 100
-              elide: Text.ElideNone
-              textFormat: Text.RichText
-              onLinkActivated: link => Qt.openUrlExternally(link)
-            }
-          }
-        }
-
-        Text {
-          visible: (cardRoot.notif.appName || "").length > 0 && (cardRoot.notif.appName !== cardRoot.notif.summary)
-          Layout.fillWidth: true
-          text: cardRoot.notif.appName
-          color: Qt.alpha(root.textColor, 0.55)
-          font.family: "sans-serif"
-          font.pixelSize: 10
-          elide: Text.ElideRight
-          maximumLineCount: 1
-          textFormat: Text.PlainText
-        }
-
+        color: Qt.alpha(root.progressColor, 0.25)
+        clip: true
         Rectangle {
-          visible: cardRoot.progressVal >= 0
-          Layout.fillWidth: true
-          Layout.preferredHeight: 4
+          height: parent.height
           radius: 2
-          color: Qt.alpha(root.progressColor, 0.25)
-          clip: true
-          Rectangle {
-            height: parent.height
-            radius: 2
-            width: parent.width * (cardRoot.progressVal / 100)
-            color: root.progressColor
-          }
+          width: parent.width * (cardRoot.progressVal / 100)
+          color: root.progressColor
         }
+      }
 
-        Flow {
-          visible: cardRoot.notif.actions.length > 0
-          Layout.alignment: Qt.AlignHCenter
-          spacing: root.actionSpacing
+      Flow {
+        visible: cardRoot.visibleActions.length > 0
+        Layout.fillWidth: true
+        spacing: root.actionSpacing
 
-          Repeater {
-            model: cardRoot.notif.actions
-              delegate: Rectangle {
-                id: actBtn
-                required property NotificationAction modelData
-                visible: modelData.identifier !== "default"
-              implicitWidth: actLabel.implicitWidth + 18
-              implicitHeight: 26
-              radius: 4
-              color: ma.containsMouse ? root.actionBgHover : root.actionBg
-              border.width: 1
-              border.color: ma.containsMouse ? root.actionBorderHover : root.actionBorder
+        Repeater {
+          model: cardRoot.visibleActions
+          delegate: Rectangle {
+            id: actBtn
+            required property NotificationAction modelData
+            implicitWidth: Math.min(actLabel.implicitWidth + 18, cardRoot.width - root.paddingH * 2)
+            implicitHeight: 26
+            radius: 4
+            color: ma.containsMouse ? root.actionBgHover : root.actionBg
+            border.width: 1
+            border.color: ma.containsMouse ? root.actionBorderHover : root.actionBorder
 
-              Text {
-                id: actLabel
-                anchors.centerIn: parent
-                text: actBtn.modelData.text || actBtn.modelData.identifier
-                color: root.actionText
-                font.family: "sans-serif"
-                font.pixelSize: 12
-                font.bold: true
-                elide: Text.ElideRight
-              }
+            Text {
+              id: actLabel
+              anchors.centerIn: parent
+              width: Math.min(implicitWidth, actBtn.width - 12)
+              text: actBtn.modelData ? actBtn.modelData.text || actBtn.modelData.identifier : ""
+              color: root.actionText
+              font.family: root.uiFont
+              font.pixelSize: 12
+              font.bold: true
+              elide: Text.ElideRight
+            }
 
-              MouseArea {
-                id: ma
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                  actBtn.modelData.invoke()
-                  cardRoot.notif.dismiss()
-                }
+            MouseArea {
+              id: ma
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              // invoke() closes the notification unless it is resident.
+              onClicked: {
+                if (actBtn.modelData) actBtn.modelData.invoke()
               }
             }
           }
         }
       }
-
-      // Card click invokes default action (or window-focus fallback); right-click dismisses.
-      MouseArea {
-        anchors.fill: parent
-        // keep below close button and action buttons so they receive clicks first
-        z: -1
-        propagateComposedEvents: true
-        acceptedButtons: Qt.LeftButton | Qt.RightButton
-        cursorShape: Qt.PointingHandCursor
-        onClicked: mouse => {
-          if (mouse.button === Qt.RightButton) {
-            cardRoot.notif.dismiss()
-            mouse.accepted = true
-            return
-          }
-          // An action button already handled the click; don't double-activate.
-          if (mouse.accepted) return
-          root.activateNotification(cardRoot.notif)
-          mouse.accepted = true
-        }
-      }
-
-      // Entrance animation.
-      NumberAnimation on opacity { from: 0; to: 1; duration: 160; easing.type: Easing.OutCubic }
     }
+
+    // Entrance animation.
+    OpacityAnimator on opacity { from: 0; to: 1; duration: 160; easing.type: Easing.OutCubic }
   }
 
   IpcHandler {
     target: "notifications"
     function dismissAll(): string { root.dismissAll(); return "ok" }
     function dismiss(): string { root.dismissAll(); return "ok" }
-    function dismissApp(appName: string): string { if (appName && appName.length > 0) root.dismissByApp(appName); else root.dismissAll(); return "ok" }
-    function dismissGroup(group: string): string { root.dismissByApp(group); return "ok" }
-    function closeAll(): string { root.dismissAll(); return "ok" }
+    function dismissApp(appName: string): string {
+      if (appName && appName.length > 0) root.dismissByApp(appName)
+      else root.dismissAll()
+      return "ok"
+    }
+    function dismissGroup(group: string): string { return dismissApp(group) }
+    function closeAll(): string { return dismissAll() }
     function dnd(state: string): string {
       if (state === "toggle") root.dnd = !root.dnd
       else if (state === "on" || state === "1" || state === "true") root.dnd = true
@@ -601,7 +654,7 @@ Scope {
       return root.dnd ? "on" : "off"
     }
     function isDnd(): string { return root.dnd ? "on" : "off" }
-    function status(): string { return JSON.stringify({ dnd: root.dnd, count: server.trackedNotifications.values.length }) }
+    function status(): string { return JSON.stringify({ dnd: root.dnd, count: root.trackedCount }) }
   }
 
   GlobalShortcut {

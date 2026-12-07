@@ -17,27 +17,29 @@ Scope {
   property string result: ""
   property string error: ""
   property string _pendingText: ""
-  // Which direction to translate; also drives nothing else, rows stay left-aligned.
-  property bool _arabicSource: false
 
   // 0 = not probed, 1 = usable, 2 = engine missing, 3 = models missing.
   property int _modelState: 0
   // Setup-poll budget so a failed install cannot spawn python forever.
   property int _rechecks: 0
 
+  readonly property int maxChars: 2000
   readonly property string scriptPath: Quickshell.shellDir + "/modules/launcher/providers/translate/translate.py"
   readonly property var downloadCmd: ["python3", root.scriptPath, "--install"]
   readonly property var depsCmd: ["python3", root.scriptPath, "--install-deps"]
   // Separator is U+00B7, present in the mono font; U+2194 is not, so the
   // "both directions" phrasing avoids a fallback glyph.
   readonly property string modelMissing: "~170 MB download · both directions"
-  readonly property string depsMissing: "~41 MB · python-ctranslate2-bin + sentencepiece-bin"
+  readonly property string depsMissing: "~41 MB · python-ctranslate2-bin + python-sentencepiece-bin"
 
   // Newlines are kept: they mark the user's line structure, which the model
-  // preserves and the clipboard should receive.
+  // preserves and the clipboard should receive. Only `@` input is translated,
+  // so an ordinary query never spawns the model.
   function sourceTextOf(q) {
     const s = String(q || "").replace(/^\s+/, "")
-    return (root.translatePrefix !== "" && s.startsWith(root.translatePrefix)) ? s.slice(root.translatePrefix.length).trim() : s.trim()
+    if (root.translatePrefix === "" || !s.startsWith(root.translatePrefix))
+      return ""
+    return s.slice(root.translatePrefix.length).trim()
   }
   // The result row is a single line, so it shows the tail; `text` keeps it all.
   function lastLineOf(s) {
@@ -54,7 +56,6 @@ Scope {
     root.result = ""
     root.error = ""
     root._pendingText = ""
-    root._arabicSource = false
   }
   function refresh() {
     if (!checkProc.running)
@@ -77,6 +78,8 @@ Scope {
     const echo = root.lastLineOf(text)
     if (text === "")
       return [{ kind: "translate", title: "Translator", subtitle: "Type a phrase in Arabic or English", icon: "󰗼" }]
+    if (text.length > root.maxChars)
+      return [{ kind: "translate", title: "Text too long", subtitle: "Keep it under " + root.maxChars + " characters", icon: "󰗼" }]
     if (root._modelState === 2)
       return [{ kind: "translate-deps", title: "Install translation engine", subtitle: root.depsMissing, icon: "" }]
     if (root._modelState === 3)
@@ -103,7 +106,7 @@ Scope {
     repeat: false
     onTriggered: {
       const text = root.sourceTextOf(root.query)
-      if (text === "" || text.length > 2000) {
+      if (text === "" || text.length > root.maxChars) {
         root.result = ""
         root.error = ""
         root._pendingText = ""
@@ -118,11 +121,11 @@ Scope {
         trTimer.restart()
         return
       }
+      const arabic = Match.isArabic(text)
       root._pendingText = text
       root.result = ""
       root.error = ""
-      root._arabicSource = Match.isArabic(text)
-      trProc.command = ["python3", root.scriptPath, "--from", root._arabicSource ? "ar" : "en", "--to", root._arabicSource ? "en" : "ar", text]
+      trProc.command = ["python3", root.scriptPath, "--from", arabic ? "ar" : "en", "--to", arabic ? "en" : "ar", "--", text]
       trProc.running = true
     }
   }
@@ -143,13 +146,14 @@ Scope {
 
   Process {
     id: checkProc
-    running: false
     command: ["python3", root.scriptPath, "--check"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
         const v = String(text || "").trim()
-        root._modelState = v === "ok" ? 1 : (v === "no-deps" ? 2 : 3)
+        // Anything but a clear "ok"/"no-models" means the engine itself is
+        // unusable, so the remedy is installing the engine, not the models.
+        root._modelState = v === "ok" ? 1 : (v === "no-models" ? 3 : 2)
         if (root._modelState === 1) {
           rechkTimer.stop()
           trTimer.restart()
@@ -160,7 +164,6 @@ Scope {
 
   Process {
     id: trProc
-    running: false
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {

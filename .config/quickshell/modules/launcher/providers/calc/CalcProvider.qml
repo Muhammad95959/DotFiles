@@ -13,13 +13,17 @@ Scope {
   property string calcError: ""
   property string _pendingExpr: ""
 
+  // Names the evaluator exposes; anything else is a word, not math. Keeps
+  // non-expressions ("gpt-4o") from spawning python on every keystroke.
+  readonly property string _mathNames: "abs|acos|acosh|asin|asinh|atan|atan2|atanh|ceil|comb|copysign|cos|cosh|degrees|dist|e|erf|erfc|exp|expm1|fabs|factorial|floor|fmod|frexp|fsum|gamma|gcd|hypot|inf|isclose|isfinite|isinf|isnan|isqrt|ldexp|lgamma|log|log10|log1p|log2|max|min|modf|nan|nextafter|perm|pi|pow|prod|radians|remainder|round|sin|sinh|sqrt|tan|tanh|tau|trunc|ulp"
+
   function calcExprOf(q) {
     const s = String(q || "").replace(/\n/g, " ").replace(/^\s+/, "")
     return (root.calcPrefix !== "" && s.startsWith(root.calcPrefix)) ? s.slice(root.calcPrefix.length).trim() : s.trim()
   }
-  function isMathCandidate(s) {
+  function isMathCandidate(s, explicit) {
     const t = String(s || "").trim()
-    if (t.length < 2 || t.length > 120)
+    if (t.length < (explicit ? 1 : 2) || t.length > 120)
       return false
     if (/[;`$\\{}[\]]/.test(t))
       return false
@@ -27,21 +31,12 @@ Scope {
       return false
     if (/^(https?:|ftp:|file:|\/|[a-zA-Z]:\\)/.test(t))
       return false
-    if (/^[a-z]{2,}\s+\S/.test(t) && !/^(sqrt|sin|cos|tan|log|ln|exp|abs|round|min|max|pow)\s*\(/.test(t))
+    if (!/^[\d\s+\-*/%().,^a-zA-Z_!]+$/.test(t))
       return false
-    return /^[\d\s+\-*/%().,^a-zA-Z_!]+$/.test(t) && /[+\-*/%^(),]/.test(t)
-  }
-  function isMathCandidateExplicit(s) {
-    const t = String(s || "").trim()
-    if (t.length < 1 || t.length > 120)
+    const stripped = t.replace(new RegExp("\\b(?:" + root._mathNames + ")\\b", "g"), "0")
+    if (/[a-zA-Z_]/.test(stripped))
       return false
-    if (/[;`$\\{}[\]]/.test(t))
-      return false
-    if (!/\d/.test(t))
-      return false
-    if (/^(https?:|ftp:|file:|\/|[a-zA-Z]:\\)/.test(t))
-      return false
-    return /^[\d\s+\-*/%().,^a-zA-Z_!]+$/.test(t)
+    return explicit || /[+\-*/%^(),!]/.test(t)
   }
   function explicitItem(spaced) {
     const expr = String(spaced || "").slice(root.calcPrefix.length).trim()
@@ -51,6 +46,8 @@ Scope {
       return { kind: "calc", title: "= " + root.calcResult, subtitle: expr, icon: "󰪚" }
     if (root.calcExpr === expr && root.calcError !== "")
       return { kind: "calc", title: "= " + root.calcError, subtitle: expr, icon: "󰪚" }
+    if (!root.isMathCandidate(expr, true))
+      return { kind: "calc", title: "= " + expr, subtitle: "Invalid expression", icon: "󰪚" }
     return { kind: "calc", title: "= " + expr, subtitle: "Calculating…", icon: "󰪚" }
   }
   // Implicit hits only surface successful evaluations, never error text.
@@ -80,7 +77,7 @@ Scope {
       const raw = String(root.query || "").replace(/\n/g, " ").replace(/^\s+/, "")
       const isExplicit = root.calcPrefix !== "" && raw.startsWith(root.calcPrefix)
       const expr = root.calcExprOf(root.query)
-      const ok = isExplicit ? root.isMathCandidateExplicit(expr) : root.isMathCandidate(expr)
+      const ok = root.isMathCandidate(expr, isExplicit)
       if (expr === "" || !ok) {
         root.calcResult = ""
         root.calcExpr = ""
@@ -102,25 +99,22 @@ Scope {
 
   Process {
     id: calcProc
-    running: false
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
         const expr = root._pendingExpr
-        let t = String(text || "").trim()
-        if (t.startsWith("ERR:")) {
-          root.calcResult = ""
+        // The query moved on while this ran; its output is already stale.
+        if (root.calcExprOf(root.query) !== expr)
+          return
+        const t = String(text || "").trim()
+        if (t.startsWith("ERR:"))
           root.calcError = (t.slice(4).trim() || "Error").slice(0, 80)
-          root.calcExpr = expr
-        } else if (t !== "") {
+        else if (t !== "")
           root.calcResult = t.slice(0, 80)
-          root.calcError = ""
-          root.calcExpr = expr
-        } else if (root.calcExpr === expr) {
-          root.calcResult = ""
-          root.calcError = ""
-          root.calcExpr = ""
-        }
+        else
+          // Process died without a verdict; a terminal row beats "Calculating…".
+          root.calcError = "Error"
+        root.calcExpr = expr
       }
     }
   }

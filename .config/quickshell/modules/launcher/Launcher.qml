@@ -5,7 +5,6 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
-import Quickshell.Wayland
 import Quickshell.Widgets
 
 import "../common"
@@ -30,6 +29,8 @@ Scope {
   readonly property int listSpacing: 2
   readonly property int listH: Math.min(filtered.length, visibleRows) * rowHeight + Math.max(0, Math.min(filtered.length, visibleRows) - 1) * listSpacing
   readonly property int maxInputLines: 6
+  // Omni-mode bin suggestions are capped; `>` lists every binary.
+  readonly property int omniBinLimit: 8
 
   // Prefixes: = and > match on first char, words need `trigger + space`
   property string calcPrefix: "="
@@ -94,9 +95,8 @@ Scope {
   }
 
   function toggle() { visible ? close() : open() }
-  function open() { _suppressHeightAnim = true; _everOpened = true; visible = true; query = ""; selectedIndex = 0; calcProvider.reset(); translateProvider.reset(); refresh(); Qt.callLater(() => _suppressHeightAnim = false) }
-  function close() { _suppressHeightAnim = true; visible = false; query = ""; selectedIndex = 0; calcProvider.reset(); translateProvider.reset() }
-  function closeAndClear() { close() }
+  function open() { _suppressHeightAnim = true; _everOpened = true; visible = true; query = ""; selectedIndex = 0; calcProvider.reset(); translateProvider.reset(); refresh(); Apps.refresh(); Qt.callLater(() => _suppressHeightAnim = false) }
+  function close() { visible = false; query = ""; selectedIndex = 0; calcProvider.reset(); translateProvider.reset() }
 
   function refresh() {
     engineProvider.refresh()
@@ -106,11 +106,12 @@ Scope {
   }
 
   readonly property var filtered: {
-    const spaced = String(query || "").replace(/\n/g, " ").replace(/^\s+/, "")
+    const queryText = String(query || "")
     // Translation and the web engines keep the user's line breaks, so a pasted
-    // code block reaches the LLM with its indentation intact; everything else
-    // (app search, run, tokens) wants the flattened form above.
-    const lines = String(query || "").replace(/^\s+/, "")
+    // code block reaches the model with its indentation intact; everything else
+    // (app search, run, tokens) wants the flattened form.
+    const lines = queryText.replace(/^\s+/, "")
+    const spaced = queryText.replace(/\n/g, " ").replace(/^\s+/, "")
     const raw = spaced.trim()
     if (raw === "") return []
 
@@ -120,18 +121,20 @@ Scope {
     if (runPrefix !== "" && spaced.startsWith(runPrefix)) return runProvider.runItems(spaced.slice(runPrefix.length).trim())
     if (translatePrefix !== "" && lines.startsWith(translatePrefix)) return translateProvider.translateItems(lines)
 
-    // Websearch mode: `w` searches engines by name.
-    if (webPrefix !== "" && spaced.toLowerCase().startsWith(webPrefix.toLowerCase())) {
-      let after = spaced.slice(webPrefix.length).replace(/^ +/, "")
-      const si = after.indexOf(" ")
-      if (si !== -1)
-        return []
-      let picks = engineProvider.enginePickItems(after)
-      // `w p<trigger>`: private variant of a matching engine.
-      if (picks.length === 0 && privatePrefix !== "" && after.length > privatePrefix.length)
-        picks = engineProvider.enginePickItems(after.slice(privatePrefix.length), privatePrefix)
-      if (picks.length > 0)
-        return picks
+    const spaceAt = spaced.indexOf(" ")
+    const firstTok = (spaceAt === -1 ? spaced : spaced.slice(0, spaceAt)).toLowerCase()
+    // Websearch mode: `w <prefix>` picks an engine and `w p<trigger>` its
+    // private variant. A first word that is itself an engine trigger (`wiki`)
+    // falls through to the trigger router, so `wiki <query>` still searches.
+    if (webPrefix !== "" && firstTok.startsWith(webPrefix.toLowerCase()) && engineProvider.engineByTrigger(firstTok) === null) {
+      const after = spaced.slice(webPrefix.length).replace(/^ +/, "")
+      if (!after.includes(" ")) {
+        let picks = engineProvider.enginePickItems(after)
+        if (picks.length === 0 && privatePrefix !== "" && after.length > privatePrefix.length)
+          picks = engineProvider.enginePickItems(after.slice(privatePrefix.length), privatePrefix)
+        if (picks.length > 0)
+          return picks
+      }
     }
 
     const sp = lines.indexOf(" ")
@@ -155,21 +158,9 @@ Scope {
     const calcHit = calcProvider.implicitHit(raw)
     if (calcHit) out.push(calcHit)
 
-    const apps = DesktopEntries.applications.values
-    let appHits = []
-    for (let i = 0; i < apps.length; i++) {
-      const e = apps[i]
-      if (e.noDisplay) continue
-      const hay = [e.name, e.genericName, e.comment, (e.keywords || []).join(" ")].filter(x => x).join(" ")
-      if (!Match.matches(hay, toks)) continue
-      const n = String(e.name || "").toLowerCase()
-      const q = toks.join(" ")
-      let score = n.startsWith(q) ? 0 : n.includes(q) ? 1 : 2
-      appHits.push({ e: e, score: score })
-    }
-    appHits.sort((a, b) => a.score - b.score || String(a.e.name).localeCompare(String(b.e.name)))
+    const appHits = Apps.search(toks, null)
     for (let i = 0; i < appHits.length; i++)
-      out.push({ kind: "app", title: appHits[i].e.name, subtitle: appHits[i].e.genericName || appHits[i].e.comment || "", icon: "", entry: appHits[i].e })
+      out.push({ kind: "app", title: appHits[i].name, subtitle: appHits[i].sub, icon: "", entry: appHits[i].entry })
 
     const bmHits = bookmarkProvider.bookmarkHits(toks, 0)
     for (let i = 0; i < bmHits.length; i++) out.push(bmHits[i])
@@ -178,13 +169,13 @@ Scope {
     for (let i = 0; i < engHits.length; i++) out.push(engHits[i])
 
     if (!raw.includes(" ")) {
-      const bins = runProvider.binHits(raw.toLowerCase(), 0)
+      const bins = runProvider.binHits(raw.toLowerCase(), omniBinLimit)
       for (let i = 0; i < bins.length; i++) out.push(bins[i])
     }
 
     const defEng = engineProvider.defaultEngine()
     if (defEng) out.push(engineProvider.webItem(defEng, lines.trim()))
-    out.push({ kind: "run", title: "Run: " + raw, subtitle: raw, icon: "", cmd: raw })
+    out.push(Match.runItem(raw))
     return out
   }
 
@@ -197,7 +188,7 @@ Scope {
   function openUrl(url) {
     if (!url) return
     Quickshell.execDetached(["sh", "-c", "xdg-open " + Match.shQuote(url) + " >/dev/null 2>&1 &"])
-    closeAndClear()
+    close()
   }
   // Maps a desktop id ("brave-origin.desktop") onto a key of browserCommands.
   function browserSourceFor(desktopId) {
@@ -228,7 +219,7 @@ Scope {
     }
     parts.push("xdg-open " + qurl + " >/dev/null 2>&1 &")
     Quickshell.execDetached(["sh", "-c", parts.join("; ")])
-    closeAndClear()
+    close()
   }
   function openBookmark(url, source) {
     if (!url) return
@@ -247,7 +238,7 @@ Scope {
     } else {
       Quickshell.execDetached(["sh", "-c", "xdg-open " + Match.shQuote(url) + " >/dev/null 2>&1 &"])
     }
-    closeAndClear()
+    close()
   }
 
   // No -t: the notification server picks its own timeout.
@@ -267,19 +258,10 @@ Scope {
       return
     Quickshell.execDetached(["sh", "-c", "printf '%s' " + Match.shQuote(t) + " | wl-copy && notify-send 'Launcher' " + Match.shQuote(copySummary(t))])
   }
-  function runInTerminal(cmd, workingDirectory) {
-    if (!Array.isArray(cmd) || cmd.length === 0)
-      return
-    const script = 'if command -v xdg-terminal-exec >/dev/null 2>&1; then exec xdg-terminal-exec "$@"; elif command -v kitty >/dev/null 2>&1; then exec kitty -e "$@"; else exec "$@"; fi'
-    const argv = ["sh", "-c", script, "sh"].concat(cmd)
-    Quickshell.execDetached(workingDirectory ? { command: argv, workingDirectory: workingDirectory } : argv)
-  }
   // Right-hand tag on each row; empty means no tag.
   function tagOf(it) {
     if (!it)
       return ""
-    if (it.tag)
-      return String(it.tag)
     if (it.private)
       return "private"
     if (it.kind === "bookmark")
@@ -299,7 +281,7 @@ Scope {
   // Engine and models are installed separately, so each missing piece runs its
   // own setup command in a terminal.
   function runTranslateSetup(cmd, message) {
-    runInTerminal(cmd)
+    Apps.runInTerminal(cmd)
     translateProvider.noteSetupStarted()
     notify(message)
   }
@@ -309,41 +291,35 @@ Scope {
     if (idx < 0 || idx >= list.length) return
     const it = list[idx]
     if (it.kind === "calc") {
-      if (calcProvider.calcResult === "") { closeAndClear(); return }
+      if (calcProvider.calcResult === "") { close(); return }
       copyToClipboard(calcProvider.calcResult)
-      closeAndClear()
+      close()
     } else if (it.kind === "translate") {
       if (it.text)
         copyToClipboard(it.text)
-      closeAndClear()
+      close()
     } else if (it.kind === "translate-install") {
       runTranslateSetup(translateProvider.downloadCmd, "Downloading translation models in a terminal — reopen the launcher when it finishes")
-      closeAndClear()
+      close()
     } else if (it.kind === "translate-deps") {
       runTranslateSetup(translateProvider.depsCmd, "Installing the translation engine — reopen the launcher when it finishes")
-      closeAndClear()
+      close()
     } else if (it.kind === "app") {
-      const e = it.entry
-      if (e.runInTerminal) {
-        runInTerminal(e.command, e.workingDirectory)
-      } else {
-        e.execute()
-      }
-      closeAndClear()
+      Apps.launch(it.entry)
+      close()
     } else if (it.kind === "bin") {
       Quickshell.execDetached([it.path])
-      closeAndClear()
+      close()
     } else if (it.kind === "bookmark") {
       openBookmark(it.url, it.source)
     } else if (it.kind === "engine") {
       query = (it.trigger || "") + " "
-      selectedIndex = 0
     } else if (it.kind === "web") {
       if (it.private) openUrlPrivate(it.url)
       else openUrl(it.url)
     } else if (it.kind === "run") {
       Quickshell.execDetached(["sh", "-c", it.cmd])
-      closeAndClear()
+      close()
     }
   }
 
@@ -352,19 +328,12 @@ Scope {
 
     Variants {
       model: Quickshell.screens
-      PanelWindow {
+      Modal {
         required property var modelData
         screen: modelData
         visible: launcherRoot.visible
-        color: "transparent"
-        exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "quickshell-launcher"
-        WlrLayershell.layer: WlrLayer.Overlay
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
-        anchors { top: true; bottom: true; left: true; right: true }
-
-        MouseArea { anchors.fill: parent; onClicked: launcherRoot.close() }
-        Rectangle { anchors.fill: parent; color: Theme.dim }
+        namespace: "quickshell-launcher"
+        onDismissed: launcherRoot.close()
 
         Rectangle {
           width: 600
@@ -379,7 +348,6 @@ Scope {
           border.width: 1
           radius: Theme.radiusLg
           clip: true
-          LayoutMirroring.enabled: false
           MouseArea { anchors.fill: parent; onClicked: {} }
 
           ColumnLayout {
@@ -447,6 +415,9 @@ Scope {
                     selectByMouse: true
                     textFormat: TextEdit.PlainText
                     horizontalAlignment: TextEdit.AlignLeft
+                    // lineCount counts soft-wrapped lines, so a long single-line
+                    // query would disable arrow navigation; count hard breaks.
+                    readonly property bool singleLine: text.indexOf("\n") === -1
                     onTextChanged: launcherRoot.query = text
                     onCursorRectangleChanged: {
                       const r = cursorRectangle
@@ -461,10 +432,10 @@ Scope {
                         else launcherRoot.move(1)
                         event.accepted = true
                       }
-                      else if (event.key === Qt.Key_Up) { launcherRoot.moveNoWrap(-1); event.accepted = true }
-                      else if (event.key === Qt.Key_Down) { launcherRoot.moveNoWrap(1); event.accepted = true }
-                      else if (event.key === Qt.Key_PageUp) { launcherRoot.pageMove(-1); event.accepted = true }
-                      else if (event.key === Qt.Key_PageDown) { launcherRoot.pageMove(1); event.accepted = true }
+                      else if (edit.singleLine && event.key === Qt.Key_Up) { launcherRoot.moveNoWrap(-1); event.accepted = true }
+                      else if (edit.singleLine && event.key === Qt.Key_Down) { launcherRoot.moveNoWrap(1); event.accepted = true }
+                      else if (edit.singleLine && event.key === Qt.Key_PageUp) { launcherRoot.pageMove(-1); event.accepted = true }
+                      else if (edit.singleLine && event.key === Qt.Key_PageDown) { launcherRoot.pageMove(1); event.accepted = true }
                       else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                         if (event.modifiers & Qt.AltModifier) { edit.insert(edit.cursorPosition, "\n"); event.accepted = true }
                         else if (event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier)) return
@@ -498,6 +469,8 @@ Scope {
                 id: del
                 required property var modelData
                 required property int index
+                // tagOf is a function call; resolve it once per row.
+                readonly property string tagText: launcherRoot.tagOf(del.modelData)
                 width: listView.width
                 height: launcherRoot.rowHeight
                 color: launcherRoot.selectedIndex === index ? Theme.surfaceHover : "transparent"
@@ -553,7 +526,6 @@ Scope {
                       elide: Text.ElideRight
                       maximumLineCount: 1
                       horizontalAlignment: Text.AlignLeft
-                      LayoutMirroring.enabled: false
                     }
                     Text {
                       Layout.fillWidth: true
@@ -566,12 +538,11 @@ Scope {
                       elide: Text.ElideMiddle
                       maximumLineCount: 1
                       horizontalAlignment: Text.AlignLeft
-                      LayoutMirroring.enabled: false
                     }
                   }
                   Text {
-                    visible: launcherRoot.tagOf(del.modelData) !== ""
-                    text: launcherRoot.tagOf(del.modelData)
+                    visible: del.tagText !== ""
+                    text: del.tagText
                     color: Theme.fg
                     opacity: 0.4
                     font.family: Theme.monoFont
@@ -581,7 +552,6 @@ Scope {
                 }
                 MouseArea {
                   anchors.fill: parent
-                  hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
                   onClicked: {
                     if (launcherRoot.selectedIndex === del.index) launcherRoot.activateAt(del.index)

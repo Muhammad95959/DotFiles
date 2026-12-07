@@ -5,12 +5,17 @@ import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
 
+import "../common"
+
 Scope {
   id: root
   required property var qmenu
 
   property bool active: false
-  property var options: [
+  property string _prevStyle: "Default"
+  property string _prevPrompt: ""
+  property string _prevPlaceholder: "Search…"
+  readonly property var options: [
     { label: "(a) 1800 x 825", w: 1800, h: 825 },
     { label: "(s) 1600 x 900", w: 1600, h: 900 },
     { label: "(d) 1280 x 720", w: 1280, h: 720 },
@@ -25,38 +30,56 @@ Scope {
 
   function toggle() { active ? close() : open() }
   function open() {
+    if (active)
+      return
+    _prevStyle = qmenu.currentStyle
+    _prevPrompt = qmenu.prompt
+    _prevPlaceholder = qmenu.placeholder
     qmenu.currentStyle = "Oneliner"
     qmenu.prompt = "dimensions:"
     qmenu.placeholder = ""
-    qmenu.items = options.map(o => o.label)
+    qmenu.items = options.map(o => labelFor(o))
     active = true
     qmenu.open()
   }
   function close() {
+    if (!active)
+      return
     active = false
     if (qmenu.visible)
       qmenu.close()
+    qmenu.currentStyle = _prevStyle
+    qmenu.prompt = _prevPrompt
+    qmenu.placeholder = _prevPlaceholder
   }
+
+  // Presets are authored for 1080p; shrink to fit smaller or scaled monitors.
+  function fit(w, h) {
+    const scr = Screens.focusedScreen()
+    const sw = Screens.widthOf(scr, w)
+    const sh = Screens.heightOf(scr, h)
+    const k = Math.min(1, (sw - 24) / w, (sh - 24) / h)
+    return { w: Math.round(w * k), h: Math.round(h * k) }
+  }
+  function labelFor(o) {
+    const f = fit(o.w, o.h)
+    return f.w === o.w && f.h === o.h ? o.label : o.label + " → " + f.w + " x " + f.h
+  }
+
   function activateAt(idx) {
-    if (idx < 0 || idx >= options.length)
-      return
-    const o = options[idx]
-    Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.window.float({ action = \"on\" })"])
-    Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.window.resize({ x = " + o.w + ", y = " + o.h + " })"])
-    Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.window.center()"])
     close()
+    const o = options[idx]
+    if (!o)
+      return
+    const f = fit(o.w, o.h)
+    Hypr.batch([Hypr.floatOn(), Hypr.resize(f.w, f.h), Hypr.center()])
   }
 
   Connections {
     target: root.qmenu
-    function onAccepted(item, idx) {
-      if (!root.active)
-        return
-      root.active = false
-      root.activateAt(idx)
-    }
-    function onCancelled() { root.active = false }
-    function onVisibleChanged() { if (!root.qmenu.visible) root.active = false }
+    function onAccepted(item, idx) { if (root.active) root.activateAt(idx) }
+    function onCancelled() { root.close() }
+    function onVisibleChanged() { if (root.active && !root.qmenu.visible) root.close() }
   }
 
   IpcHandler {

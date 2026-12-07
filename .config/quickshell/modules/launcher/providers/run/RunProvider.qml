@@ -10,7 +10,7 @@ Scope {
 
   function binHits(nameTok, limit) {
     const ql = String(nameTok || "").toLowerCase()
-    const cap = limit > 0 ? limit : 1000000
+    const cap = Match.limitOf(limit)
     let out = []
     function collect(startsWith) {
       for (let i = 0; i < root.allBins.length && out.length < cap; i++) {
@@ -26,10 +26,11 @@ Scope {
     return out
   }
   function runItems(rest) {
+    if (rest === "")
+      return []
     const toks = Match.toksOf(rest)
-    let out = root.binHits(toks.length > 0 ? toks[0] : "", 0)
-    if (rest !== "")
-      out.push({ kind: "run", title: "Run: " + rest, subtitle: rest, icon: "\uf120", cmd: rest })
+    const out = root.binHits(toks.length > 0 ? toks[0] : "", 0)
+    out.push(Match.runItem(rest))
     return out
   }
   function refresh() {
@@ -39,7 +40,6 @@ Scope {
 
   Process {
     id: binProc
-    running: false
     command: ["sh", "-c", "printf '%s' \"$PATH\" | tr ':' '\\n' | while IFS= read -r d; do [ -d \"$d\" ] || continue; find \"$d\" -maxdepth 1 \\( -type f -o -type l \\) -executable -printf '%f\\t%p\\n' 2>/dev/null; done | awk -F'\\t' '!seen[$1]++' | sort"]
     stdout: StdioCollector {
       waitForEnd: true

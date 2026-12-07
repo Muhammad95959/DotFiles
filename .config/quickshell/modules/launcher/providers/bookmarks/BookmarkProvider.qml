@@ -25,7 +25,7 @@ Scope {
     return "\uf268"
   }
   function bookmarkHits(toks, limit) {
-    const cap = limit > 0 ? limit : 1000000
+    const cap = Match.limitOf(limit)
     let out = []
     for (let i = 0; i < root.allBookmarks.length && out.length < cap; i++) {
       const b = root.allBookmarks[i]
@@ -43,8 +43,7 @@ Scope {
 
   Process {
     id: bmProc
-    running: false
-    command: ["sh", "-c", "python3 \"$HOME/.config/quickshell/modules/launcher/providers/bookmarks/bookmarks.py\" 2>/dev/null"]
+    command: ["python3", Quickshell.shellDir + "/modules/launcher/providers/bookmarks/bookmarks.py"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {

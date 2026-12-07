@@ -5,7 +5,6 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
-import Quickshell.Wayland
 
 import "../common"
 
@@ -23,34 +22,34 @@ Scope {
     pendingKind = "version"
     pendingVersion = -1
     pendingAvd = ""
-    _blockHover = true
     refresh()
-    refreshTimer.restart()
+    statusTimer.restart()
+    emuTimer.restart()
   }
   function close() {
     visible = false
     query = ""
     selectedIndex = 0
     stage = "versions"
-    _blockHover = false
   }
 
   readonly property string scriptPath: Quickshell.shellPath("modules/redroid/redroid.sh")
-  // ── Config: Redroid versions and their Docker images ───────────────
+  // ── Config: Redroid versions ───────────────────────────────────────
+  // redroid.sh picks the image for each version, so patched images (e.g.
+  // redroid15-patched:v1) are used automatically when they exist.
   readonly property var versionConfigs: [
-    { version: 15, name: "Android 15.0", image: "redroid/redroid:15.0.0-latest" },
-    { version: 14, name: "Android 14.0", image: "redroid/redroid:14.0.0-latest" },
-    { version: 13, name: "Android 13.0", image: "redroid/redroid:13.0.0-latest" },
-    { version: 12, name: "Android 12.0", image: "redroid/redroid:12.0.0-latest" },
-    { version: 10, name: "Android 10.0", image: "redroid/redroid:10.0.0-latest" },
-    { version: 9, name: "Android 09.0", image: "redroid/redroid:9.0.0-latest" },
-    { version: 8, name: "Android 08.1", image: "redroid/redroid:8.1.0-latest" }
+    { version: 15, name: "Android 15.0" },
+    { version: 14, name: "Android 14.0" },
+    { version: 13, name: "Android 13.0" },
+    { version: 12, name: "Android 12.0" },
+    { version: 10, name: "Android 10.0" },
+    { version: 9, name: "Android 09.0" },
+    { version: 8, name: "Android 08.1" }
   ]
   readonly property var versions: versionConfigs.map(c => c.version)
 
-  // AVDs are listed statically so the menu is filled instantly; only their
-  // running state, active display size and resize presets are refreshed in
-  // the background.
+  // Known AVDs seed the menu instantly; the live list from `android emulator
+  // list` is merged in, so AVDs created later show up without editing this.
   readonly property var avdConfigs: [
     { id: "Android_16.0", name: "Android 16.0", api: "android-36.1", width: 1080, height: 2400, density: 420, resizable: true },
     { id: "Android_07.0", name: "Android 07.0", api: "android-24", width: 720, height: 1280, density: 320, resizable: false }
@@ -59,13 +58,6 @@ Scope {
   readonly property string iconWaydroid: "󰀲"
   readonly property string iconRedroid: "󰡨"
   readonly property string iconAvd: "󰦉"
-
-  function imageFor(v) {
-    for (let i = 0; i < versionConfigs.length; i++) {
-      if (versionConfigs[i].version === v) return versionConfigs[i].image
-    }
-    return "redroid/redroid:" + v + ".0.0-latest"
-  }
 
   function nameFor(v) {
     for (let i = 0; i < versionConfigs.length; i++) {
@@ -76,17 +68,37 @@ Scope {
 
   property var versionStates: ({})
   property var versionSizes: ({})
-  property var emuStates: ({})
-  readonly property var emulators: avdConfigs.map(function(c) {
-    const s = emuStates[c.id] || ({})
+  property var emuStates: []
+
+  function mergeEmulator(base, live) {
+    const s = live || ({})
+    const presets = s.presets || []
     return {
-      id: c.id, name: c.name, api: c.api,
-      width: s.width || c.width, height: s.height || c.height, density: s.density || c.density,
-      state: s.state || "stopped", serial: s.serial || "",
-      resizable: c.resizable || false,
-      presets: s.presets || []
+      id: base.id,
+      name: s.name || base.name || base.id,
+      api: s.api || base.api || "",
+      width: s.width || base.width || 0,
+      height: s.height || base.height || 0,
+      density: s.density || base.density || 0,
+      state: s.state || "stopped",
+      serial: s.serial || "",
+      resizable: s.presets ? presets.length > 0 : base.resizable === true,
+      presets: presets
     }
-  })
+  }
+
+  readonly property var emulators: {
+    const live = ({})
+    for (let i = 0; i < emuStates.length; i++) live[emuStates[i].id] = emuStates[i]
+    const out = []
+    for (let i = 0; i < avdConfigs.length; i++) {
+      const c = avdConfigs[i]
+      out.push(mergeEmulator(c, live[c.id]))
+      delete live[c.id]
+    }
+    for (const id in live) out.push(mergeEmulator({ id: id }, live[id]))
+    return out
+  }
   property string stage: "versions"
   property string query: ""
   property int selectedIndex: 0
@@ -96,8 +108,6 @@ Scope {
   property string pendingAvd: ""
   readonly property bool pendingWaydroid: pendingKind === "waydroid"
   readonly property bool pendingEmu: pendingKind === "emu"
-  property bool _blockHover: false
-
   readonly property var defaultSize: ({ width: 1080, height: 1920, density: 420 })
 
   readonly property var sizeOptions: [
@@ -191,13 +201,6 @@ Scope {
     { key: "no", label: "Cancel", icon: "󰅖" }
   ]
 
-  function matches(hay, toks) {
-    const h = String(hay || "").toLowerCase()
-    for (let i = 0; i < toks.length; i++)
-      if (!h.includes(toks[i])) return false
-    return true
-  }
-
   function parseSizeStr(s) {
     const m = /^(\d{2,4})x(\d{2,4})@(\d{2,3})$/.exec(String(s || "").trim())
     if (!m) return null
@@ -221,14 +224,13 @@ Scope {
 
   readonly property var currentModel: {
     const q = query.toLowerCase().trim()
-    const toks = q === "" ? [] : q.split(/\s+/)
     let out = []
 
     if (stage === "versions") {
       const wdState = versionStates["waydroid"] || "stopped"
       const wdTitle = "Waydroid"
       const wdSubtitle = "container session"
-      if (versionStates["waydroid"] !== undefined && matches(wdTitle + " " + wdSubtitle + " " + wdState + " android", toks))
+      if (versionStates["waydroid"] !== undefined && Nav.matches(q, wdTitle + " " + wdSubtitle + " " + wdState + " android"))
         out.push({ kind: "waydroid", version: "waydroid", state: wdState, title: wdTitle, subtitle: wdSubtitle, icon: iconWaydroid })
       for (let i = 0; i < versions.length; i++) {
         const v = versions[i]
@@ -236,7 +238,7 @@ Scope {
         const title = nameFor(v)
         const saved = versionSizes[String(v)]
         const subtitle = "redroid" + v + " • " + (saved || "localhost:" + (5500 + v))
-        if (!matches(title + " " + subtitle + " " + state, toks)) continue
+        if (!Nav.matches(q, title + " " + subtitle + " " + state)) continue
         out.push({ kind: "version", version: v, state: state, title: title, subtitle: subtitle, icon: iconRedroid })
       }
       for (let i = 0; i < emulators.length; i++) {
@@ -246,7 +248,7 @@ Scope {
           (e.width ? " • " + e.width + "×" + e.height : "") +
           (e.resizable ? " • resizable" : "") +
           (e.serial ? " • " + e.serial : "")
-        if (!matches(title + " " + subtitle + " " + e.state + " emulator avd", toks)) continue
+        if (!Nav.matches(q, title + " " + subtitle + " " + e.state + " emulator avd")) continue
         out.push({ kind: "emulator", avd: e.id, state: e.state, title: title, subtitle: subtitle, icon: iconAvd })
       }
     } else if (stage === "presets") {
@@ -255,7 +257,7 @@ Scope {
         const p = pendingPresets[i]
         const isCurrent = !!cur && cur.width === p.width && cur.height === p.height && cur.density === p.density
         const subtitle = p.width + "×" + p.height + " • " + p.density + " dpi • " + (isCurrent ? "current" : "applies live")
-        if (!matches(p.label + " " + subtitle + " preset display", toks)) continue
+        if (!Nav.matches(q, p.label + " " + subtitle + " preset display")) continue
         out.push({ kind: "preset", index: p.index, title: p.label, subtitle: subtitle, icon: "󰍹" })
       }
     } else if (stage === "sizes") {
@@ -275,12 +277,12 @@ Scope {
       for (let i = 0; i < sizeOptions.length; i++) {
         const s = sizeOptions[i]
         const subtitle = s.width + "×" + s.height + " • " + s.density + " dpi"
-        if (!matches(s.label + " " + subtitle, toks)) continue
+        if (!Nav.matches(q, s.label + " " + subtitle)) continue
         out.push({ kind: "size", key: s.width + "x" + s.height + ":" + s.density, width: s.width, height: s.height, density: s.density, title: s.label, subtitle: subtitle, icon: "󰍹" })
       }
 
       const parsed = sizeQuery(query)
-      if (parsed || matches("custom size resolution", toks)) {
+      if (parsed || Nav.matches(q, "custom size resolution")) {
         out.push({
           kind: "size", key: "custom", custom: parsed,
           title: parsed ? "Custom — " + parsed.width + "×" + parsed.height : "Custom size…",
@@ -292,13 +294,13 @@ Scope {
       const list = deviceActions
       for (let i = 0; i < list.length; i++) {
         const a = list[i]
-        if (!matches(a.label + " " + (a.subtitle || ""), toks)) continue
+        if (!Nav.matches(q, a.label + " " + (a.subtitle || ""))) continue
         out.push({ kind: "action", key: a.key, title: a.label, subtitle: a.subtitle || "", icon: a.icon })
       }
     } else if (stage === "confirm") {
       for (let i = 0; i < confirmOptions.length; i++) {
         const c = confirmOptions[i]
-        if (!matches(c.label, toks)) continue
+        if (!Nav.matches(q, c.label)) continue
         out.push({ kind: "confirm", key: c.key, title: c.label, subtitle: "", icon: c.icon })
       }
     }
@@ -306,11 +308,13 @@ Scope {
   }
 
   readonly property int currentCount: currentModel.length
+  // Filtering can shrink the list under the cursor; keep the index valid.
+  onCurrentCountChanged: if (selectedIndex >= currentCount) selectedIndex = 0
   readonly property int rowH: 42
   readonly property int rowGap: 6
-  // 10 rows per page; width follows the 3:4 palette aspect.
+  // 10 rows per page; the panel keeps a 4:5 aspect.
   readonly property int rowsVisible: 10
-  property real aspect: 4 / 5
+  readonly property real aspect: 4 / 5
   readonly property int listMaxHeight: rowsVisible * rowH + (rowsVisible - 1) * rowGap
   // Every stage uses the same viewport so the panel never changes size.
   readonly property int listHeight: listMaxHeight
@@ -330,8 +334,7 @@ Scope {
     : (pendingEmu ? (pendingEmulator ? pendingEmulator.name : pendingAvd) : nameFor(pendingVersion))
 
   readonly property string stageIcon: {
-    if (stage === "sizes") return "󰍹"
-    if (stage === "presets") return "󰍹"
+    if (stage === "sizes" || stage === "presets") return "󰍹"
     if (stage === "confirm") return "󰃢"
     return "󰀲"
   }
@@ -346,7 +349,7 @@ Scope {
   }
 
   readonly property string headerSubtitle: {
-    if (stage === "versions") return currentModel.length + " targets • " + runningCount + " running"
+    if (stage === "versions") return currentCount + " targets • " + runningCount + " running"
     if (stage === "sizes") return sizeMode === "resize" ? "applies live • pick a size" : "pick a size to boot with"
     if (stage === "presets") return "resizable AVD • applies instantly"
     if (stage === "actions") {
@@ -370,9 +373,23 @@ Scope {
     return "Search…"
   }
 
-  function refresh() {
+  function refreshStatus() {
     if (!listProc.running) listProc.running = true
+  }
+
+  // `android emulator list` costs over a second per run, so AVDs poll slower
+  // than container state and only push a new model when something changed.
+  function refreshEmulators() {
     if (!emuProc.running) emuProc.running = true
+  }
+
+  function refresh() {
+    refreshStatus()
+    refreshEmulators()
+  }
+
+  function sameJson(a, b) {
+    return JSON.stringify(a) === JSON.stringify(b)
   }
 
   Process {
@@ -391,9 +408,8 @@ Scope {
             if (parts.length >= 3) sizes[parts[0]] = parts[2]
           }
         }
-        root.versionStates = map
-        root.versionSizes = sizes
-        if (root.selectedIndex >= root.currentModel.length) root.selectedIndex = 0
+        if (!sameJson(map, root.versionStates)) root.versionStates = map
+        if (!sameJson(sizes, root.versionSizes)) root.versionSizes = sizes
       }
     }
   }
@@ -405,7 +421,7 @@ Scope {
       waitForEnd: true
       onStreamFinished: {
         const lines = String(text || "").split("\n")
-        let states = {}
+        const states = []
         for (let i = 0; i < lines.length; i++) {
           if (lines[i].trim() === "") continue
           const p = lines[i].split("\t")
@@ -417,41 +433,37 @@ Scope {
               width: parseInt(f[2]), height: parseInt(f[3]), density: parseInt(f[4])
             }
           })
-          states[p[0]] = {
+          states.push({
+            id: p[0], name: p[1] || p[0], api: p[2],
             state: p[3], serial: p[4] || "",
             width: parseInt(p[5]) || 0, height: parseInt(p[6]) || 0, density: parseInt(p[7]) || 0,
             presets: presets
-          }
+          })
         }
-        root.emuStates = states
-        if (root.selectedIndex >= root.currentModel.length) root.selectedIndex = 0
+        if (!sameJson(states, root.emuStates)) root.emuStates = states
       }
     }
   }
 
   Timer {
-    id: refreshTimer
+    id: statusTimer
     interval: 5000
     repeat: true
     running: root.visible
-    onTriggered: root.refresh()
+    onTriggered: root.refreshStatus()
   }
 
-  onVisibleChanged: {
-    if (visible) {
-      _blockHover = true
-      refresh()
-    }
+  Timer {
+    id: emuTimer
+    interval: 15000
+    repeat: true
+    running: root.visible
+    onTriggered: root.refreshEmulators()
   }
 
-  function run(cmd, v, size) {
-    const img = imageFor(v)
-    const args = ["env", "REDROID_IMAGE=" + img, "bash", scriptPath, cmd, String(v)]
-    if (size) {
-      args.push(String(size.width))
-      args.push(String(size.height))
-      args.push(String(size.density))
-    }
+  function runV(cmd, v, size) {
+    const args = ["bash", scriptPath, cmd, String(v)]
+    if (size) args.push(String(size.width), String(size.height), String(size.density))
     Quickshell.execDetached(args)
   }
 
@@ -465,43 +477,26 @@ Scope {
     Quickshell.execDetached(args)
   }
 
-  function runV(cmd, v) {
-    if (cmd === "restart" || cmd === "start" || cmd === "resize") {
-      const img = imageFor(v)
-      Quickshell.execDetached(["env", "REDROID_IMAGE=" + img, "bash", scriptPath, cmd, String(v)])
-    } else {
-      Quickshell.execDetached(["bash", scriptPath, cmd, String(v)])
-    }
+  function enterStage(s) {
+    stage = s
+    selectedIndex = 0
+    query = ""
+  }
+
+  function selectTarget(kind, version, avd) {
+    pendingKind = kind
+    pendingVersion = version
+    pendingAvd = avd || ""
+    enterStage("actions")
   }
 
   function chooseVersion(idx) {
     const list = currentModel
     if (idx < 0 || idx >= list.length) return
     const e = list[idx]
-    if (e.kind === "waydroid") {
-      pendingKind = "waydroid"
-      pendingVersion = -1
-      pendingAvd = ""
-      stage = "actions"
-      selectedIndex = 0
-      query = ""
-      return
-    }
-    if (e.kind === "emulator") {
-      pendingKind = "emu"
-      pendingVersion = -1
-      pendingAvd = e.avd
-      stage = "actions"
-      selectedIndex = 0
-      query = ""
-      return
-    }
-    pendingKind = "version"
-    pendingVersion = e.version
-    pendingAvd = ""
-    stage = "actions"
-    selectedIndex = 0
-    query = ""
+    if (e.kind === "waydroid") return selectTarget("waydroid", -1, "")
+    if (e.kind === "emulator") return selectTarget("emu", -1, e.avd)
+    selectTarget("version", e.version, "")
   }
 
   function chooseSize(idx) {
@@ -519,7 +514,7 @@ Scope {
       size = s.custom || sizeQuery(query)
       if (!size) return
     }
-    run(sizeMode === "resize" ? "resize" : "start", pendingVersion, size)
+    runV(sizeMode === "resize" ? "resize" : "start", pendingVersion, size)
     close()
   }
 
@@ -534,39 +529,30 @@ Scope {
       return
     }
     if (pendingEmu) {
-      if (a.key === "resize") {
-        stage = "presets"
-        selectedIndex = 0
-        query = ""
-        return
+      if (a.key === "resize") enterStage("presets")
+      else {
+        runEmu(a.key)
+        close()
       }
-      runEmu(a.key)
-      close()
       return
     }
     if (a.key === "start-size") {
       sizeMode = "start"
-      stage = "sizes"
-      selectedIndex = 0
-      query = ""
+      enterStage("sizes")
       return
     }
     if (a.key === "resize") {
       sizeMode = "resize"
-      stage = "sizes"
-      selectedIndex = 0
-      query = ""
+      enterStage("sizes")
       return
     }
     if (a.key === "start") {
-      run("start", pendingVersion, sizeFor(pendingVersion))
+      runV("start", pendingVersion, sizeFor(pendingVersion))
       close()
       return
     }
     if (a.key === "clear") {
-      stage = "confirm"
-      selectedIndex = 0
-      query = ""
+      enterStage("confirm")
       return
     }
     runV(a.key, pendingVersion)
@@ -602,70 +588,20 @@ Scope {
   }
 
   function onBack() {
-    if (stage === "confirm") {
-      stage = "actions"
-    } else if (stage === "sizes") {
-      stage = "actions"
-    } else if (stage === "presets") {
-      stage = "actions"
-    } else if (stage === "actions") {
-      stage = "versions"
-    } else {
-      close()
-      return
-    }
-    selectedIndex = 0
-    query = ""
+    if (stage === "versions") return close()
+    enterStage(stage === "actions" ? "versions" : "actions")
   }
 
-  function move(delta) {
-    _blockHover = true
-    selectedIndex = Nav.wrap(currentCount, selectedIndex, delta)
-  }
-
-  function moveNoWrap(delta) {
-    _blockHover = true
-    selectedIndex = Nav.clamp(currentCount, selectedIndex, delta)
-  }
-
-  function pageMove(dir) {
-    _blockHover = true
-    selectedIndex = Nav.page(currentCount, selectedIndex, 1, rowsVisible, dir)
-    const ni = selectedIndex
-    try { Nav.follow(listView, ni) } catch (e) {}
-  }
-
-  function openVersion(vstr, running) {
+  function openVersion(vstr) {
     const s = String(vstr || "")
     const isWaydroid = /^waydroid$/i.test(s)
     const isEmu = /^emu[: ]/i.test(s)
     const v = parseInt(s)
     if (!isWaydroid && !isEmu && isNaN(v)) return
     open()
-    if (isWaydroid) {
-      pendingKind = "waydroid"
-      pendingVersion = -1
-      pendingAvd = ""
-      stage = "actions"
-      selectedIndex = 0
-      query = ""
-      return
-    }
-    if (isEmu) {
-      pendingKind = "emu"
-      pendingVersion = -1
-      pendingAvd = s.replace(/^emu[: ]\s*/i, "")
-      stage = "actions"
-      selectedIndex = 0
-      query = ""
-      return
-    }
-    pendingKind = "version"
-    pendingVersion = v
-    pendingAvd = ""
-    stage = "actions"
-    selectedIndex = 0
-    query = ""
+    if (isWaydroid) return selectTarget("waydroid", -1, "")
+    if (isEmu) return selectTarget("emu", -1, s.replace(/^emu[: ]\s*/i, ""))
+    selectTarget("version", v, "")
   }
 
   LazyLoader {
@@ -674,22 +610,12 @@ Scope {
     Variants {
       model: Quickshell.screens
 
-      PanelWindow {
+      Modal {
         required property var modelData
         screen: modelData
         visible: root.visible
-        color: "transparent"
-        exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.layer: WlrLayer.Overlay
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
-        WlrLayershell.namespace: "quickshell-redroid"
-        anchors { top: true; bottom: true; left: true; right: true }
-
-        MouseArea {
-          anchors.fill: parent
-          onClicked: root.onBack()
-        }
-        Rectangle { anchors.fill: parent; color: Theme.dim }
+        namespace: "quickshell-redroid"
+        onDismissed: root.onBack()
 
         Rectangle {
           id: container
@@ -704,12 +630,7 @@ Scope {
           clip: true
           LayoutMirroring.enabled: false
 
-          MouseArea {
-            anchors.fill: parent
-            hoverEnabled: true
-            onPositionChanged: if (root._blockHover) root._blockHover = false
-            onClicked: {}
-          }
+          MouseArea { anchors.fill: parent; onClicked: {} }
 
           ColumnLayout {
             id: mainCol
@@ -717,150 +638,42 @@ Scope {
             anchors.margins: 16
             spacing: 12
 
-            RowLayout {
-              Layout.fillWidth: true
-              spacing: 10
-
-              Rectangle {
-                width: 32; height: 32; radius: 8
-                color: Theme.surface
-                border.color: Theme.border
-                border.width: 1
-                Text {
-                  anchors.centerIn: parent
-                  text: root.stageIcon
-                  color: Theme.fg
-                  font.family: Theme.nerdFont
-                  font.pixelSize: 14
-                }
-              }
-
-              ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 2
-                Text {
-                  text: root.headerTitle
-                  color: Theme.fg
-                  font.family: Theme.monoFont
-                  font.pixelSize: 14
-                  font.bold: true
-                  Layout.fillWidth: true
-                  elide: Text.ElideRight
-                }
-                Text {
-                  text: root.headerSubtitle
-                  color: Theme.fg
-                  opacity: 0.55
-                  font.family: Theme.monoFont
-                  font.pixelSize: 11
-                  Layout.fillWidth: true
-                  elide: Text.ElideRight
-                }
-              }
-
-              Rectangle {
-                visible: root.stage !== "versions"
-                width: 28; height: 28; radius: 14
-                color: Theme.surface
-                border.color: Theme.border
-                border.width: 1
-                Text { anchors.centerIn: parent; text: "󰦛"; color: Theme.fg; font.family: Theme.nerdFont; font.pixelSize: 12 }
-                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.onBack() }
-              }
-
-              Rectangle {
-                width: 28; height: 28; radius: 14
-                color: Theme.surface
-                border.color: Theme.border
-                border.width: 1
-                Text { anchors.centerIn: parent; text: ""; color: Theme.fg; opacity: 0.6; font.family: Theme.nerdFont; font.pixelSize: 11 }
-                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.refresh() }
-              }
-
-              Rectangle {
-                width: 28; height: 28; radius: 14
-                color: Theme.surface
-                border.color: Theme.border
-                border.width: 1
-                Text { anchors.centerIn: parent; text: ""; color: Theme.fg; opacity: 0.55; font.family: Theme.nerdFont; font.pixelSize: 11 }
-                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.close() }
-              }
+            ModalHeader {
+              icon: root.stageIcon
+              title: root.headerTitle
+              subtitle: root.headerSubtitle
+              showBack: root.stage !== "versions"
+              backIcon: "󰦛"
+              showRefresh: true
+              onBack: root.onBack()
+              onRefresh: root.refresh()
+              onClose: root.close()
             }
 
-            Rectangle {
-              Layout.fillWidth: true
-              height: 42
-              radius: Theme.radiusMd
-              color: Theme.surface
-              border.color: searchField.activeFocus ? Qt.alpha(Theme.fg, 0.40) : Theme.border
-              border.width: 1
-
-              RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 12
-                anchors.rightMargin: 12
-                spacing: 8
-
-                Text { text: ""; color: Theme.fg; opacity: 0.55; font.family: Theme.nerdFont; font.pixelSize: 14 }
-
-                TextInput {
-                  id: searchField
-                  Layout.fillWidth: true
-                  color: Theme.fg
-                  font.family: Theme.monoFont
-                  font.pixelSize: 14
-                  focus: true
-                  activeFocusOnTab: false
-                  text: root.query
-                  onTextChanged: root.query = text
-                  onAccepted: root.onAccepted()
-                  Keys.onPressed: event => {
-                    if (event.key === Qt.Key_Escape) {
-                      if (root.stage === "versions") root.close()
-                      else root.onBack()
-                      event.accepted = true
-                    } else if (event.key === Qt.Key_Backtab) {
-                      root.move(-1); event.accepted = true
-                    } else if (event.key === Qt.Key_Tab) {
-                      if (event.modifiers & Qt.ShiftModifier) root.move(-1)
-                      else root.move(1)
-                      event.accepted = true
-                    } else if (event.key === Qt.Key_Up) {
-                      root.moveNoWrap(-1); event.accepted = true
-                    } else if (event.key === Qt.Key_Down) {
-                      root.moveNoWrap(1); event.accepted = true
-                    } else if (event.key === Qt.Key_PageUp) {
-                      root.pageMove(-1); event.accepted = true
-                    } else if (event.key === Qt.Key_PageDown) {
-                      root.pageMove(1); event.accepted = true
-                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                      root.onAccepted(); event.accepted = true
-                    }
-                  }
-                  Text {
-                    anchors.left: parent.left
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: searchField.text === ""
-                    text: root.searchPlaceholder
-                    color: Theme.fg
-                    opacity: 0.45
-                    font.family: Theme.monoFont
-                    font.pixelSize: 14
-                  }
+            SearchField {
+              id: searchField
+              icon: ""
+              placeholder: root.searchPlaceholder
+              onEdited: text => root.query = text
+              onCleared: root.query = ""
+              onAccepted: root.onAccepted()
+              onKeyPressed: event => {
+                if (event.key === Qt.Key_Escape) {
+                  if (root.stage === "versions") root.close()
+                  else root.onBack()
+                  event.accepted = true
+                  return
                 }
-
-                Text {
-                  visible: searchField.text !== ""
-                  text: ""
-                  color: Theme.fg
-                  opacity: 0.55
-                  font.family: Theme.nerdFont
-                  font.pixelSize: 12
-                  MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: { searchField.text = ""; root.query = "" }
-                  }
+                const ni = Nav.keyIndex(event, root.currentCount, root.selectedIndex, 1, root.rowsVisible)
+                if (ni >= 0) {
+                  root.selectedIndex = ni
+                  event.accepted = true
+                }
+              }
+              Connections {
+                target: root
+                function onQueryChanged() {
+                  if (searchField.text !== root.query) searchField.text = root.query
                 }
               }
             }
@@ -876,8 +689,9 @@ Scope {
               model: root.currentModel
               currentIndex: root.selectedIndex
               onCurrentIndexChanged: {
+                if (currentIndex < 0) return
                 root.selectedIndex = currentIndex
-                if (currentIndex >= 0) Nav.follow(listView, currentIndex)
+                Nav.follow(listView, currentIndex)
               }
 
               delegate: Rectangle {
@@ -975,7 +789,6 @@ Scope {
 
                 MouseArea {
                   anchors.fill: parent
-                  hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
                   onClicked: {
                     if (root.selectedIndex === del.index) root.onAccepted()
@@ -988,8 +801,7 @@ Scope {
                 anchors.centerIn: parent
                 visible: root.currentCount === 0
                 text: {
-                  if (root.stage === "versions")
-                    return root.versions.length === 0 ? "No versions" : "No matching versions"
+                  if (root.stage === "versions") return "No matching versions"
                   if (root.stage === "sizes") return "No matching sizes"
                   if (root.stage === "presets") return "No matching presets"
                   return "No matching actions"
@@ -1001,28 +813,21 @@ Scope {
               }
             }
 
-            RowLayout {
-              Layout.alignment: Qt.AlignHCenter
+            KeyHints {
               spacing: 8
-
-              Text {
-                text: {
-                  if (root.stage === "versions") return "↵ select"
-                  if (root.stage === "sizes") return root.sizeMode === "resize" ? "↵ resize" : "↵ start & open"
-                  if (root.stage === "presets") return "↵ resize"
-                  if (root.stage === "actions") return "↵ run"
-                  return "↵ confirm"
-                }
-                color: Theme.fg
-                opacity: 0.85
-                font.family: Theme.monoFont
-                font.pixelSize: 10
-                font.bold: true
-              }
-              Rectangle { width: 1; height: 10; color: Theme.border; opacity: 0.6 }
-              Text { text: root.stage === "versions" ? "Esc close" : "Esc back"; color: Theme.fg; opacity: 0.85; font.family: Theme.monoFont; font.pixelSize: 10; font.bold: true }
-              Rectangle { width: 1; height: 10; color: Theme.border; opacity: 0.6; visible: root.stage === "versions" }
-              Text { text: root.runningCount + " running"; color: Theme.accent; font.family: Theme.monoFont; font.pixelSize: 9; visible: root.stage === "versions" }
+              items: [
+                {
+                  text: root.stage === "versions" ? "↵ select"
+                        : root.stage === "sizes" ? (root.sizeMode === "resize" ? "↵ resize" : "↵ start & open")
+                        : root.stage === "presets" ? "↵ resize"
+                        : root.stage === "actions" ? "↵ run"
+                        : "↵ confirm"
+                },
+                "|",
+                { text: root.stage === "versions" ? "Esc close" : "Esc back" },
+                { text: "|", visible: root.stage === "versions" },
+                { text: root.runningCount + " running", color: Theme.accent, pixelSize: 9, bold: false, opacity: 1, visible: root.stage === "versions" }
+              ]
             }
           }
 
@@ -1030,11 +835,7 @@ Scope {
           Connections {
             target: root
             function onVisibleChanged() {
-              if (root.visible) {
-                searchField.text = ""
-                root.query = ""
-                searchField.forceActiveFocus()
-              }
+              if (root.visible) searchField.forceActiveFocus()
             }
           }
         }
@@ -1047,10 +848,10 @@ Scope {
     function toggle(): string { root.toggle(); return root.visible ? "open" : "closed" }
     function open(): string { root.open(); return "ok" }
     function close(): string { root.close(); return "ok" }
-    function openVersion(version: string): string { root.openVersion(version, ""); return "ok" }
-    function openRunning(version: string): string { root.openVersion(version, "1"); return "ok" }
+    function openVersion(version: string): string { root.openVersion(version); return "ok" }
+    function openRunning(version: string): string { root.openVersion(version); return "ok" }
     function start(version: string, width: string, height: string, density: string): string {
-      root.run("start", parseInt(version), { width: parseInt(width), height: parseInt(height), density: parseInt(density) })
+      root.runV("start", parseInt(version), { width: parseInt(width), height: parseInt(height), density: parseInt(density) })
       return "ok"
     }
     function stop(version: string): string { root.runV("stop", parseInt(version)); return "ok" }

@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
+import Quickshell.Networking
 import Quickshell.Services.Pipewire
 import Quickshell.Services.SystemTray
 import Quickshell.Services.UPower
@@ -24,36 +25,338 @@ Scope {
   readonly property string nerdFont: Theme.nerdFont
   readonly property string monoFont: Theme.monoFont
 
+  // ── Shared metrics ─────────────────────────────────────────────────
+  // Collected once in the scope; every bar binds to the same values.
   property var activeRedroids: []
-  Timer {
-    interval: 5000
-    repeat: true
-    running: true
-    triggeredOnStart: true
-    onTriggered: redroidListProc.running = true
+  property string bwValue: "000.0"
+  property string bwUnit: "KB"
+  property double _prevRx: -1
+  property double _prevTx: -1
+  property double _prevBwTime: 0
+  property int cpuUsage: 0
+  property double _prevIdle: -1
+  property double _prevTotal: -1
+  property int wifiSignal: -1
+  property bool wifiConnected: false
+  property string wifiIface: ""
+  property var wifiDevice: null
+  property string bilalText: ""
+  property string bilalMinute: ""
+  property string kbLayout: ""
+  readonly property bool kbLayoutReady: kbLayout !== ""
+  property int kbTries: 0
+  property string submapName: ""
+  property int _hyprTick: 0
+  property bool clockAlt: false
+
+  property int metricsIntervalMs: 1000
+  property int wirelessIntervalMs: 2000
+  property int redroidIntervalMs: 15000
+  property int bilalNotifyDurationMs: 30000
+  property string bilalScriptPath: "~/Scripts/bilal.sh"
+
+  SystemClock {
+    id: sysClock
+    precision: barScope.clockAlt ? SystemClock.Seconds : SystemClock.Minutes
   }
-  Process {
-    id: redroidListProc
-    command: ["sh", "-c", "for v in 12 13 14 15; do port=$((5500+v)); if ss -ltn 2>/dev/null | awk '{print $4}' | grep -q \":$port$\"; then echo \"$v running\"; fi; done"]
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        const lines = String(text || "").split("\n")
-        let out = []
-        for (let i = 0; i < lines.length; i++) {
-          const parts = lines[i].trim().split(/\s+/)
-          if (parts.length >= 1 && parts[0] !== "") {
-            const v = parseInt(parts[0])
-            out.push({ version: v, port: 5500 + v })
-          }
+
+  // ── Hyprland events ────────────────────────────────────────────────
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      // None of these change anything the bar renders.
+      const n = event.name
+      if (n === "windowtitle" || n === "activewindowv2" || n === "openlayer" || n === "closelayer") return
+      barScope._hyprTick++
+      if (event.name === "submap") {
+        barScope.submapName = event.data
+      } else if (event.name === "activelayout") {
+        const parts = event.data.split(",")
+        if (parts.length >= 2 && parts[0] === "kanata") {
+          let full = parts.slice(1).join(",").trim()
+          if (full.length > 3) full = barScope.shortForLayout(full)
+          barScope.kbLayout = full
         }
-        barScope.activeRedroids = out
+      } else if (n === "monitoradded") {
+        // A compositor restart resets layouts, so re-read the keymap.
+        if (!kbProc.running) kbProc.running = true
       }
     }
   }
 
+  function shortForLayout(full) {
+    const m = full.toLowerCase()
+    if (m.includes("english")) return "EN"
+    if (m.includes("arabic")) return "AR"
+    return full.slice(0,2).toUpperCase()
+  }
+
+  // Cycle the keymap through Hyprland's Lua dispatcher: no process fork, and
+  // classic dispatchers (switchxkblayout) are unavailable in Lua config mode.
+  function cycleKbLayout() {
+    Hyprland.dispatch("function() for _,d in ipairs(hl.get_devices()) do if d.name == \"kanata\" then " +
+      "local l = {} for s in tostring(d.layout):gmatch(\"[^,]+\") do l[#l+1] = s end " +
+      "if #l > 1 then local i = ((d.active_layout_index or 0) + 1) % #l + 1 " +
+      "table.insert(l, 1, table.remove(l, i)) " +
+      "hl.device({ name = d.name, kb_layout = table.concat(l, \",\") }) end end end end")
+  }
+
+  Process {
+    id: kbProc
+    command: ["hyprctl", "-j", "devices"]
+    running: true
+    onExited: {
+      // hyprctl can run before Hyprland (or the kanata keyboard) is ready.
+      if (barScope.kbLayout !== "" || barScope.kbTries >= 6) return
+      barScope.kbTries++
+      kbRetry.restart()
+    }
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        let d
+        try { d = JSON.parse(String(text || "")) } catch (e) { return }
+        const kbs = d.keyboards || []
+        let kb = null
+        for (let i = 0; i < kbs.length; i++) if (kbs[i].name === "kanata") { kb = kbs[i]; break }
+        if (!kb) return
+        const layout = String(kb.layout || "").split(",")
+        const idx = kb.active_layout_index || 0
+        let v = (idx < layout.length && layout[idx]) ? layout[idx] : (kb.active_keymap || "")
+        v = v.trim().toLowerCase()
+        if (v === "us") v = "EN"
+        else if (v === "eg") v = "AR"
+        else if (v.length > 3) v = barScope.shortForLayout(v)
+        else v = v.toUpperCase()
+        barScope.kbLayout = v
+      }
+    }
+  }
+  Timer {
+    id: kbRetry
+    interval: 1500
+    onTriggered: kbProc.running = true
+  }
+
+  // ── Bandwidth + CPU (one 1s tick feeds both) ───────────────────────
+  Timer {
+    interval: barScope.metricsIntervalMs
+    running: true
+    repeat: true
+    onTriggered: {
+      netDevFile.reload()
+      cpuFile.reload()
+    }
+  }
+  FileView {
+    id: netDevFile
+    path: "/proc/net/dev"
+    onLoaded: barScope.updateBandwidth()
+  }
+  function updateBandwidth() {
+    const lines = String(netDevFile.text() || "").split("\n")
+    let rx = 0
+    let tx = 0
+    for (let i = 2; i < lines.length; i++) {
+      const idx = lines[i].indexOf(":")
+      if (idx < 0) continue
+      if (!barScope.countsIface(lines[i].slice(0, idx).trim())) continue
+      const parts = lines[i].slice(idx + 1).trim().split(/\s+/)
+      if (parts.length < 9) continue
+      rx += parseFloat(parts[0])
+      tx += parseFloat(parts[8])
+    }
+    const now = Date.now()
+    const dt = barScope._prevBwTime > 0 ? Math.max(0.2, (now - barScope._prevBwTime) / 1000) : 1
+    if (barScope._prevRx >= 0) {
+      const drx = rx - barScope._prevRx
+      const dtx = tx - barScope._prevTx
+      const total = Math.max(0, drx + dtx) / dt
+      let num
+      let unit
+      if (total < 1024*1024) { num = (total/1024).toFixed(1); unit = "KB" }
+      else if (total < 1024*1024*1024) { num = (total/(1024*1024)).toFixed(1); unit = "MB" }
+      else { num = (total/(1024*1024*1024)).toFixed(1); unit = "GB" }
+      if (total >= 1024*1000 && total < 1024*1024) { num = "1.0"; unit = "MB" }
+      else if (total >= 1024*1024*1000 && total < 1024*1024*1024) { num = "1.0"; unit = "GB" }
+      barScope.bwValue = num.padStart(5, "0")
+      barScope.bwUnit = unit
+    }
+    barScope._prevRx = rx
+    barScope._prevTx = tx
+    barScope._prevBwTime = now
+  }
+
+  // Skip loopback, bridges and tunnels: physical links already count their
+  // traffic, so counting the overlay would double it.
+  function countsIface(name) {
+    return !/^(lo|docker|veth|br-|virbr|vnet|tun|tap|wg|zt|tailscale|nordlynx|gre|sit|ip6tnl|dummy|vmnet|vboxnet|waydroid|podman|redroid)/.test(name)
+  }
+
+  // ── CPU ────────────────────────────────────────────────────────────
+  FileView {
+    id: cpuFile
+    path: "/proc/stat"
+    onLoaded: barScope.updateCpu()
+  }
+  function updateCpu() {
+    const raw = String(cpuFile.text() || "")
+    const nl = raw.indexOf("\n")
+    const first = nl < 0 ? raw : raw.slice(0, nl)
+    const parts = first.trim().split(/\s+/)
+    if (parts.length < 9) return
+    const v = parts.slice(1, 9).map(function(x) { return parseFloat(x) })
+    const idle = v[3] + v[4]
+    const total = v.reduce(function(a, b) { return a + b }, 0)
+    if (barScope._prevIdle >= 0) {
+      const dIdle = idle - barScope._prevIdle
+      const dTotal = total - barScope._prevTotal
+      if (dTotal > 0) barScope.cpuUsage = Math.round(100 * (1 - dIdle/dTotal))
+    }
+    barScope._prevIdle = idle
+    barScope._prevTotal = total
+  }
+
+  // ── Wi-Fi signal ───────────────────────────────────────────────────
+  // NetworkManager only exposes whether the link is up; the driver's live
+  // quality is read in-process from /proc so no subprocess is spawned.
+  Instantiator {
+    model: Networking.devices
+    delegate: Connections {
+      required property var modelData
+      target: modelData
+      Component.onCompleted: barScope.syncWifi()
+      function onConnectedChanged() { barScope.syncWifi() }
+      function onStateChanged() { barScope.syncWifi() }
+      function onNameChanged() { barScope.syncWifi() }
+    }
+  }
+  Timer {
+    interval: barScope.wirelessIntervalMs
+    running: true
+    repeat: true
+    onTriggered: wirelessFile.reload()
+  }
+  FileView {
+    id: wirelessFile
+    path: "/proc/net/wireless"
+    printErrors: false
+    onLoaded: barScope.updateWireless()
+  }
+  function syncWifi() {
+    const ds = Networking.devices.values
+    let dev = null
+    for (let i = 0; i < ds.length; i++) {
+      if (ds[i].type === DeviceType.Wifi && ds[i].connected) { dev = ds[i]; break }
+    }
+    barScope.wifiDevice = dev
+    const up = dev !== null
+    if (barScope.wifiConnected !== up) barScope.wifiConnected = up
+    if (!up) {
+      barScope.wifiIface = ""
+      barScope.wifiSignal = -1
+      return
+    }
+    barScope.wifiIface = String(dev.name || "")
+    barScope.updateWireless()
+  }
+  function updateWireless() {
+    if (!barScope.wifiConnected) { barScope.wifiSignal = -1; return }
+    const iface = barScope.wifiIface
+    const lines = String(wirelessFile.text() || "").split("\n")
+    let sig = -1
+    for (let i = 2; i < lines.length; i++) {
+      const parts = lines[i].trim().split(/\s+/)
+      if (parts.length < 3) continue
+      // Match the interface NetworkManager reports, not just the first line.
+      if (iface !== "" && parts[0].replace(/:$/, "") !== iface) continue
+      if (parts[2].indexOf(".") < 0) continue
+      const q = parseInt(parts[2])
+      if (isNaN(q)) continue
+      sig = Math.floor(Math.max(0, Math.min(70, q)) * 100 / 70)
+      break
+    }
+    // Drivers without the wireless extensions still exist; fall back to NM.
+    if (sig < 0) sig = barScope.nmSignal()
+    barScope.wifiSignal = sig
+  }
+  function nmSignal() {
+    const dev = barScope.wifiDevice
+    if (!dev) return -1
+    const nets = dev.networks.values
+    for (let i = 0; i < nets.length; i++) {
+      if (!nets[i].connected) continue
+      const s = nets[i].signalStrength
+      if (typeof s === "number" && !isNaN(s)) return Math.max(0, Math.min(100, Math.round(s)))
+    }
+    return -1
+  }
+
+  // ── Bilal ──────────────────────────────────────────────────────────
+  // Refresh on the wall-clock minute. Keyed on the minute, not the second,
+  // so a clock precision change never looks like a new minute.
+  Component.onCompleted: barScope.bilalMinute = Qt.formatDateTime(new Date(), "yyyyMMddhhmm")
+  Connections {
+    target: sysClock
+    function onDateChanged() {
+      const key = Qt.formatDateTime(sysClock.date, "yyyyMMddhhmm")
+      if (key === barScope.bilalMinute) return
+      barScope.bilalMinute = key
+      bilalProc.running = true
+    }
+  }
+  Process {
+    id: bilalProc
+    running: true
+    command: ["sh", "-c", barScope.bilalScriptPath + " -r 2>/dev/null || echo ''"]
+    stdout: SplitParser { onRead: function(data) { barScope.bilalText = data.trim() } }
+  }
+  Process {
+    id: bilalNotifyProc
+    command: ["sh", "-c", "notify-send -t " + barScope.bilalNotifyDurationMs + " \"$(" + barScope.bilalScriptPath + " -a 2>/dev/null)\""]
+  }
+
+  // ── Redroid ────────────────────────────────────────────────────────
+  Timer {
+    interval: barScope.redroidIntervalMs
+    repeat: true
+    running: true
+    triggeredOnStart: true
+    onTriggered: { redroidTcp4.reload(); redroidTcp6.reload() }
+  }
+  FileView {
+    id: redroidTcp4
+    path: "/proc/net/tcp"
+    onLoaded: barScope.updateRedroids()
+  }
+  FileView {
+    id: redroidTcp6
+    path: "/proc/net/tcp6"
+    printErrors: false
+    onLoaded: barScope.updateRedroids()
+  }
+  function redroidPorts(text, ports) {
+    const lines = String(text || "").split("\n")
+    for (let i = 1; i < lines.length; i++) {
+      const parts = lines[i].trim().split(/\s+/)
+      if (parts.length < 4 || parts[3] !== "0A") continue
+      const colon = parts[1].lastIndexOf(":")
+      if (colon < 0) continue
+      const port = parseInt(parts[1].slice(colon + 1), 16)
+      if (port >= 5512 && port <= 5515) ports[port - 5500] = true
+    }
+  }
+  function updateRedroids() {
+    const ports = ({})
+    barScope.redroidPorts(redroidTcp4.text(), ports)
+    barScope.redroidPorts(redroidTcp6.text(), ports)
+    const out = []
+    for (let v = 12; v <= 15; v++) if (ports[v]) out.push({ version: v, port: 5500 + v })
+    if (JSON.stringify(out) !== JSON.stringify(barScope.activeRedroids)) barScope.activeRedroids = out
+  }
+
   PwObjectTracker {
-    objects: [ Pipewire.defaultAudioSink, Pipewire.defaultAudioSource ]
+    objects: [ Pipewire.defaultAudioSink ]
   }
 
   Variants {
@@ -122,15 +425,9 @@ Scope {
       property real networkIconVerticalOffset: 0.5
       property real networkTextVerticalOffset: 0
 
-      property int bandwidthIntervalMs: 1000
-      property int cpuIntervalMs: 2000
-      property int networkIntervalMs: 10000
-      property int bilalNotifyDurationMs: 30000
-
       property var screenshotCmd: ["flameshot", "gui"]
       property var systemMonitorCmd: ["kitty", "-e", "--hold", "btm"]
       property var nmtuiCmd: ["kitty", "-e", "--hold", "nmtui"]
-      property string bilalScriptPath: "~/Scripts/bilal.sh"
 
       property int windowTitleMaxWidth: 260
       property var windowTitleRewrites: ({
@@ -142,40 +439,11 @@ Scope {
       property int workspaceUrgentWidth: 40
       property int workspaceUrgentRadius: 4
 
-      property string submapName: ""
-      property string kbLayout: ""
-      property bool kbLayoutReady: false
-      property int _hyprTick: 0
-
       Rectangle {
         anchors.fill: parent
         color: barScope.bg
       }
 
-      Connections {
-        target: Hyprland
-        function onRawEvent(event) {
-          bar._hyprTick++
-          if (event.name === "submap") {
-            bar.submapName = event.data
-          } else if (event.name === "activelayout") {
-            const parts = event.data.split(",")
-            if (parts.length >= 2 && parts[0] === "kanata") {
-              let full = parts.slice(1).join(",").trim()
-              if (full.length > 3) full = bar.shortForLayout(full)
-              bar.kbLayout = full
-              bar.kbLayoutReady = true
-            }
-          }
-        }
-      }
-
-      function shortForLayout(full) {
-        const m = full.toLowerCase()
-        if (m.includes("english")) return "EN"
-        if (m.includes("arabic")) return "AR"
-        return full.slice(0,2).toUpperCase()
-      }
       function bwHead(v) {
         if (!/[1-9]/.test(v)) return ""
         let n = 0
@@ -191,114 +459,9 @@ Scope {
         return v.slice(n)
       }
 
-      Process {
-        command: ["sh", "-c", "hyprctl -j devices | python3 -c \"import json,sys; d=json.load(sys.stdin); k=[k for k in d.get('keyboards',[]) if k.get('name')=='kanata'] ; layout=(k[0].get('layout','') if k else '').split(','); idx=k[0].get('active_layout_index',0) if k else 0; print(layout[idx] if idx < len(layout) and layout[idx] else k[0].get('active_keymap','') if k else '')\""]
-        running: true
-        stdout: SplitParser { onRead: function(data) { let v=data.trim().toLowerCase(); if (v === "us") v = "EN"; else if (v === "eg") v = "AR"; else if (v.length > 3) v = bar.shortForLayout(v); else v = v.toUpperCase(); bar.kbLayout = v; bar.kbLayoutReady = true } }
-      }
-
-      property string bwValue: "000.0"
-      property string bwUnit: "KB"
-      property double _prevRx: -1
-      property double _prevTx: -1
-      Timer {
-        interval: bar.bandwidthIntervalMs; running: true; repeat: true
-        onTriggered: bwProc.running = true
-      }
-      Process {
-        id: bwProc
-        command: ["sh", "-c", "awk '/^(eth|enp|wlan|wlp)/ {rx+=$2; tx+=$10} END {print rx\" \"tx}' /proc/net/dev"]
-        stdout: SplitParser {
-          onRead: function(data) {
-            const parts = data.trim().split(" ")
-            if (parts.length < 2) return
-            const rx = parseFloat(parts[0]); const tx = parseFloat(parts[1])
-            if (bar._prevRx >= 0) {
-              const drx = rx - bar._prevRx; const dtx = tx - bar._prevTx
-              const total = drx + dtx
-              let num, unit
-              if (total < 1024*1024) { num = (total/1024).toFixed(1); unit = "KB" }
-              else if (total < 1024*1024*1024) { num = (total/(1024*1024)).toFixed(1); unit = "MB" }
-              else { num = (total/(1024*1024*1024)).toFixed(1); unit = "GB" }
-              if (total >= 1024*1000 && total < 1024*1024) { num = "1.0"; unit = "MB" }
-              else if (total >= 1024*1024*1000 && total < 1024*1024*1024) { num = "1.0"; unit = "GB" }
-              bar.bwValue = num.padStart(5, "0")
-              bar.bwUnit = unit
-            }
-            bar._prevRx = rx; bar._prevTx = tx
-          }
-        }
-      }
-
-      property int cpuUsage: 0
-      property double _prevIdle: -1
-      property double _prevTotal: -1
-      Timer { interval: bar.cpuIntervalMs; running: true; repeat: true; onTriggered: cpuProc.running = true }
-      Process {
-        id: cpuProc
-        command: ["sh", "-c", "awk '/^cpu /{print $2,$3,$4,$5,$6,$7,$8,$9}' /proc/stat"]
-        stdout: SplitParser {
-          onRead: function(data) {
-            const v = data.trim().split(" ").map(x=>parseFloat(x))
-            if (v.length < 8) return
-            const idle = v[3] + v[4]
-            const total = v.reduce((a,b)=>a+b,0)
-            if (bar._prevIdle >= 0) {
-              const dIdle = idle - bar._prevIdle
-              const dTotal = total - bar._prevTotal
-              if (dTotal > 0) bar.cpuUsage = Math.round(100 * (1 - dIdle/dTotal))
-            }
-            bar._prevIdle = idle; bar._prevTotal = total
-          }
-        }
-      }
-
-      property int wifiSignal: -1
-      property string _netAccum: ""
-      Timer { interval: bar.networkIntervalMs; running: true; repeat: true; triggeredOnStart: true; onTriggered: { bar._netAccum = ""; netProc.running = true } }
-      Process {
-        id: netProc
-        command: ["sh", "-c", "awk 'NR==3 {if ($3 ~ /\\./) {sig=int($3); if(sig<0) sig=0; if(sig>70) sig=70; pct=int(sig*100/70); print pct } else print -1}' /proc/net/wireless 2>/dev/null; echo '---'; nmcli -t -f IN-USE,SSID,FREQ dev wifi 2>/dev/null | grep '^\\*' | head -n1; echo '---'; nmcli -t -f TYPE,STATE dev 2>/dev/null | grep -q 'wifi:connected' && echo connected || echo disconnected"]
-        stdout: SplitParser {
-          onRead: function(data) {
-            bar._netAccum += data + "\n"
-            const full = bar._netAccum
-            if (!full.includes("connected") && !full.includes("disconnected")) return
-            const parts = full.split("---")
-            if (parts.length >= 3) {
-              const sigStr = parts[0].trim().split("\n").filter(x=>x!=="")[0] || "-1"
-              const sig = parseInt(sigStr)
-              bar.wifiSignal = isNaN(sig) ? -1 : sig
-              const state = (parts[2] || "").trim().split("\n")[0] || ""
-              if (state !== "connected") bar.wifiSignal = -1
-              bar._netAccum = ""
-            }
-          }
-        }
-      }
-
-      property string bilalText: ""
-      Connections {
-        target: sysClock
-        function onDateChanged() {
-          if (sysClock.date.getSeconds() === 0) bilalProc.running = true
-        }
-      }
-      Process {
-        id: bilalProc
-        running: true
-        command: ["sh", "-c", bar.bilalScriptPath + " -r 2>/dev/null || echo ''"]
-        stdout: SplitParser { onRead: function(data) { bar.bilalText = data.trim() } }
-      }
-      Process {
-        id: bilalNotifyProc
-        command: ["sh", "-c", "notify-send -t " + bar.bilalNotifyDurationMs + " \"$(" + bar.bilalScriptPath + " -a 2>/dev/null)\""]
-      }
-
-      property bool clockAlt: false
-      SystemClock {
-        id: sysClock
-        precision: SystemClock.Seconds
+      property var hyprMonitor: {
+        barScope._hyprTick
+        return Screens.monitorFor(bar.screen)
       }
 
       Item {
@@ -356,16 +519,14 @@ Scope {
                   return null
                 }
                 property bool isActive: {
-                  bar._hyprTick
-                  const fw = Hyprland.focusedWorkspace
-                  if (fw && fw.id === modelData) return true
-                  const mon = Hyprland.monitorFor(bar.screen)
-                  if (mon && mon.activeWorkspace && mon.activeWorkspace.id === modelData) return true
+                  barScope._hyprTick
+                  const mon = bar.hyprMonitor
+                  if (mon && mon.activeWorkspace) return mon.activeWorkspace.id === modelData
                   return wsObj ? (wsObj.focused || wsObj.active) : false
                 }
                 property bool isUrgent: wsObj ? wsObj.urgent : false
                 property bool isEmpty: {
-                  bar._hyprTick
+                  barScope._hyprTick
                   const hasWindow = Hyprland.toplevels.values.some(t => t.workspace && t.workspace.id === modelData)
                   if (hasWindow) return false
                   if (wsObj) return wsObj.toplevels.values.length === 0
@@ -398,7 +559,7 @@ Scope {
                   cursorShape: Qt.PointingHandCursor
                   hoverEnabled: true
                   anchors.fill: parent
-                  onClicked: Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({ workspace = \"" + String(wsBtn.modelData) + "\" })"])
+                  onClicked: Hyprland.dispatch("hl.dsp.focus({ workspace = \"" + String(wsBtn.modelData) + "\" })")
                 }
               }
             }
@@ -430,15 +591,15 @@ Scope {
                   id: sMouse
                   cursorShape: Qt.PointingHandCursor
                   hoverEnabled: true
-                  anchors.fill: parent; onClicked: Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({ workspace = \"" + modelData.name + "\" })"]) }
+                  anchors.fill: parent; onClicked: Hyprland.dispatch("hl.dsp.focus({ workspace = \"" + modelData.name + "\" })") }
                 }
               }
             }
             Item { width: bar.mWorkspacesOuterPad; height: 1 }
 
-            Item { width: bar.submapName !== "" ? bar.mSubmapPad : 0; height: 1 }
+            Item { width: barScope.submapName !== "" ? bar.mSubmapPad : 0; height: 1 }
             Rectangle {
-              visible: bar.submapName !== ""
+              visible: barScope.submapName !== ""
               width: submapText.implicitWidth + bar.pSubmapInnerPad*2
               height: bar.implicitHeight - 4
               color: barScope.fg
@@ -447,7 +608,7 @@ Scope {
               Text {
                 id: submapText
                 anchors.centerIn: parent
-                text: bar.submapName
+                text: barScope.submapName
                 color: barScope.bg
                 font.family: barScope.monoFont
                 font.pixelSize: bar.fontSizeText
@@ -455,7 +616,7 @@ Scope {
                 bottomPadding: 2
               }
             }
-            Item { width: bar.submapName !== "" ? bar.mSubmapPad : 0; height: 1 }
+            Item { width: barScope.submapName !== "" ? bar.mSubmapPad : 0; height: 1 }
 
             Row {
               spacing: 0
@@ -463,8 +624,8 @@ Scope {
               Item { width: bar.mWindowPad; height: 1 }
               Rectangle {
                 property var screenToplevel: {
-                  bar._hyprTick
-                  const mon = Hyprland.monitorFor(bar.screen)
+                  barScope._hyprTick
+                  const mon = bar.hyprMonitor
                   const ws = mon ? mon.activeWorkspace : null
                   if (!ws) return null
                   const toplevels = ws.toplevels.values
@@ -507,8 +668,8 @@ Scope {
                   onClicked: mouse => {
                     if (mouse.button === Qt.RightButton || mouse.button === Qt.MiddleButton) {
                       const t = parent.screenToplevel
-                      if (t) Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.window.close({ address = \"" + t.address + "\" })"])
-                      else Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.window.close()"])
+                      if (t) Hyprland.dispatch("hl.dsp.window.close({ address = \"" + t.address + "\" })")
+                      else Hyprland.dispatch("hl.dsp.window.close()")
                     }
                   }
                 }
@@ -538,7 +699,7 @@ Scope {
                   font.bold: true
                   text: {
                     const d = sysClock.date
-                    if (bar.clockAlt) return Qt.formatDateTime(d, "hh:mm:ss")
+                    if (barScope.clockAlt) return Qt.formatDateTime(d, "hh:mm:ss")
                     return Qt.formatDateTime(d, "hh:mm AP")
                   }
                 }
@@ -546,7 +707,7 @@ Scope {
                   cursorShape: Qt.PointingHandCursor
                   hoverEnabled: true
                   anchors.fill: parent
-                  onClicked: bar.clockAlt = !bar.clockAlt
+                  onClicked: barScope.clockAlt = !barScope.clockAlt
                 }
               }
             }
@@ -576,7 +737,7 @@ Scope {
                 Text {
                   id: bilalText
                   anchors.centerIn: parent
-                  text: bar.bilalText
+                  text: barScope.bilalText
                   color: barScope.fg
                   font.family: barScope.monoFont
                   font.pixelSize: bar.fontSizeText
@@ -626,7 +787,7 @@ Scope {
                       spacing: 0
                       anchors.verticalCenter: parent.verticalCenter
                       Text {
-                        text: bar.bwHead(bar.bwValue)
+                        text: bar.bwHead(barScope.bwValue)
                         color: barScope.fg
                         opacity: 0.2
                         font.family: barScope.monoFont
@@ -634,7 +795,7 @@ Scope {
                         font.bold: true
                       }
                       Text {
-                        text: bar.bwTail(bar.bwValue)
+                        text: bar.bwTail(barScope.bwValue)
                         color: barScope.fg
                         opacity: 0.7
                         font.family: barScope.monoFont
@@ -643,7 +804,7 @@ Scope {
                       }
                     }
                     Text {
-                      text: bar.bwUnit
+                      text: barScope.bwUnit
                       color: barScope.fg
                       opacity: 0.7
                       font.family: barScope.monoFont
@@ -660,7 +821,7 @@ Scope {
             Row {
               spacing: 0
               anchors.verticalCenter: parent.verticalCenter
-              visible: bar.kbLayoutReady
+              visible: barScope.kbLayoutReady
               Item { width: bar.mLanguagePad; height: 1 }
               Rectangle {
                 height: bar.implicitHeight
@@ -679,7 +840,7 @@ Scope {
                   }
                   Text {
                     id: langText
-                    text: bar.kbLayout
+                    text: barScope.kbLayout
                     color: barScope.fg
                     opacity: 0.7
                     font.family: barScope.monoFont
@@ -693,7 +854,7 @@ Scope {
                   cursorShape: Qt.PointingHandCursor
                   hoverEnabled: true
                   anchors.fill: parent
-                  onClicked: Quickshell.execDetached(["hyprctl", "switchxkblayout", "all", "next"])
+                  onClicked: barScope.cycleKbLayout()
                 }
               }
               Item { width: bar.mLanguagePad; height: 1 }
@@ -720,7 +881,7 @@ Scope {
                     anchors.verticalCenterOffset: bar.cpuIconVerticalOffset
                   }
                 Text {
-                  text: (bar.cpuUsage < 10 ? "0" : "") + bar.cpuUsage + "%"
+                  text: (barScope.cpuUsage < 10 ? "0" : "") + barScope.cpuUsage + "%"
                   color: barScope.fg
                   opacity: 0.7
                   font.family: barScope.monoFont
@@ -769,7 +930,7 @@ Scope {
                   anchors.verticalCenterOffset: bar.volumeIconVerticalOffset
                   color: barScope.fg
                   font.family: barScope.nerdFont
-                  font.pixelSize: 15
+                  font.pixelSize: bar.fontSizeText + 3
                   text: {
                     if (volRect.isMuted) return ""
                     const v = volRect.volPct
@@ -785,7 +946,7 @@ Scope {
                   color: barScope.fg
                   opacity: 0.7
                   font.family: barScope.monoFont
-                  font.pixelSize: 12
+                  font.pixelSize: bar.fontSizeText
                   font.bold: true
                 }
               }
@@ -836,7 +997,7 @@ Scope {
                   anchors.verticalCenter: parent.verticalCenter
                   anchors.verticalCenterOffset: bar.batteryIconVerticalOffset
                   font.family: barScope.nerdFont
-                  font.pixelSize: 12
+                  font.pixelSize: bar.fontSizeText
                   color: {
                     if (batRect.charging) return barScope.fg
                     if (batRect.pct <= 10) return barScope.urgent
@@ -863,7 +1024,7 @@ Scope {
                   anchors.verticalCenter: parent.verticalCenter
                   anchors.verticalCenterOffset: bar.batteryTextVerticalOffset
                   font.family: barScope.monoFont
-                  font.pixelSize: 12
+                  font.pixelSize: bar.fontSizeText
                   font.bold: true
                   color: {
                     if (batRect.pct <= 10 && !batRect.charging) return barScope.urgent
@@ -877,7 +1038,16 @@ Scope {
                 cursorShape: Qt.PointingHandCursor
                 hoverEnabled: true
                 anchors.fill: parent
-                onClicked: Quickshell.execDetached(["sh", "-c", "notify-send -t 5000 \"$(acpi)\""])
+                onClicked: {
+                  const dev = batRect.dev
+                  let state = ""
+                  if (dev && dev.state === UPowerDeviceState.FullyCharged) state = " (full)"
+                  else if (dev && (dev.state === UPowerDeviceState.Charging || dev.state === UPowerDeviceState.PendingCharge))
+                    state = dev.timeToFull > 0 ? " · " + Math.round(dev.timeToFull / 60) + " min to full" : " (charging)"
+                  else if (dev && (dev.state === UPowerDeviceState.Discharging || dev.state === UPowerDeviceState.PendingDischarge) && dev.timeToEmpty > 0)
+                    state = " · " + Math.round(dev.timeToEmpty / 60) + " min left"
+                  Quickshell.execDetached(["notify-send", "-t", "5000", "Battery", batRect.pct + "%" + state])
+                }
               }
             }
             Item { width: bar.mBatteryPad; height: 1 }
@@ -887,7 +1057,7 @@ Scope {
             spacing: 0
             anchors.verticalCenter: parent.verticalCenter
             anchors.verticalCenterOffset: bar.networkContainerVerticalOffset
-            opacity: bar.wifiSignal < 0 ? 0.5 : 1
+            opacity: barScope.wifiSignal < 0 ? 0.5 : 1
             Item { width: bar.mNetworkPad; height: 1 }
             Rectangle {
               height: bar.implicitHeight
@@ -904,8 +1074,8 @@ Scope {
                   font.pixelSize: bar.fontSizeNetworkIcon
                   color: barScope.fg
                   text: {
-                    if (bar.wifiSignal < 0) return "󰤮"
-                    const s = bar.wifiSignal
+                    if (barScope.wifiSignal < 0) return "󰤮"
+                    const s = barScope.wifiSignal
                     if (s < 10) return "󰤯"
                     if (s < 30) return "󰤟"
                     if (s < 50) return "󰤢"
@@ -922,8 +1092,8 @@ Scope {
                   color: barScope.fg
                   opacity: 0.7
                   text: {
-                    if (bar.wifiSignal < 0) return "00%"
-                    const v = bar.wifiSignal
+                    if (barScope.wifiSignal < 0) return "00%"
+                    const v = barScope.wifiSignal
                     return (v < 10 ? "0" : "") + v + "%"
                   }
                 }

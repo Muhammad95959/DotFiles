@@ -19,19 +19,29 @@ Scope {
   property var items: []
   property string query: ""
   property int selectedIndex: 0
-  property bool _blockHover: false
-  // Both styles show six rows of the list at once.
+  // PageUp/PageDown step size: how many rows the Default list shows at once.
   readonly property int rowsVisible: 6
-  readonly property var filtered: {
-    const q = query.toLowerCase().trim()
+
+  // Normalized once per items change, so typing only filters prebuilt strings
+  // instead of rebuilding every entry on each keystroke.
+  readonly property var normalized: {
     const src = Array.isArray(items) ? items : []
-    let out = []
-    for (let i = 0; i < src.length; i++)
-      out.push(norm(src[i]))
+    const out = []
+    for (let i = 0; i < src.length; i++) {
+      const e = norm(src[i])
+      e.sourceIndex = i
+      out.push(e)
+    }
+    return out
+  }
+
+  readonly property var filtered: {
+    const q = String(query || "").toLowerCase().trim()
+    const src = normalized
     if (q === "")
-      return out
+      return src
     const toks = q.split(/\s+/)
-    return out.filter(e => {
+    return src.filter(e => {
       const hay = (e.label + " " + e.detail).toLowerCase()
       for (let t = 0; t < toks.length; t++)
         if (!hay.includes(toks[t]))
@@ -44,16 +54,25 @@ Scope {
   signal cancelled()
 
   function toggle() { visible ? close() : open() }
-  function open() { visible = true; query = ""; selectedIndex = 0; _resultState = "pending"; _lastResult = "" }
+  function _reset() { query = ""; selectedIndex = 0 }
+  function open() {
+    _reset()
+    _resultState = "pending"
+    _lastResult = ""
+    visible = true
+  }
   function close() {
-    if (_resultState === "pending") { _resultState = "cancel"; _lastResult = "" }
+    if (_resultState === "pending") {
+      _resultState = "cancel"
+      _lastResult = ""
+      ipc.result("__CANCELLED__")
+    }
     visible = false
-    query = ""
-    selectedIndex = 0
+    _reset()
     placeholder = "Search…"
   }
-  function forceClose() { visible = false; query = ""; selectedIndex = 0 }
-  function _markKeyboard() { _blockHover = true }
+  function forceClose() { visible = false; _reset() }
+
   function _parseStr(s) {
     if (!s)
       return ""
@@ -81,40 +100,76 @@ Scope {
     }
     return { label: String(e), detail: "", raw: e }
   }
+
   function activateAt(idx) {
     const list = filtered
     if (idx < 0 || idx >= list.length)
       return
     const chosen = list[idx]
-    const src = Array.isArray(items) ? items : []
-    let orig = -1
-    for (let i = 0; i < src.length; i++)
-      if (norm(src[i]).label === chosen.label) { orig = i; break }
-    if (orig < 0)
-      orig = idx
-    _lastResult = chosen.label
-    _resultState = "ok"
-    root.accepted(chosen.raw, orig)
-    forceClose()
+    _finish(chosen.label, chosen.raw, chosen.sourceIndex)
   }
   function submitFreeText() {
     const t = String(query || "").trim()
     if (t.length === 0)
       return
-    _lastResult = t
-    _resultState = "ok"
-    root.accepted(t, -1)
-    forceClose()
+    _finish(t, t, -1)
   }
-  function move(delta) { _markKeyboard(); selectedIndex = Nav.wrap(filtered.length, selectedIndex, delta) }
-  function moveNoWrap(delta) { _markKeyboard(); selectedIndex = Nav.clamp(filtered.length, selectedIndex, delta) }
-  function pageMove(dir) { _markKeyboard(); selectedIndex = Nav.page(filtered.length, selectedIndex, 1, rowsVisible, dir) }
+  function acceptCurrent() {
+    if (filtered.length > 0)
+      activateAt(selectedIndex)
+    else
+      submitFreeText()
+  }
+  function _finish(label, item, sourceIndex) {
+    if (!visible)
+      return
+    _lastResult = label
+    _resultState = "ok"
+    accepted(item, sourceIndex)
+    forceClose()
+    ipc.result(label)
+  }
+
+  function move(delta) { selectedIndex = Nav.wrap(filtered.length, selectedIndex, delta) }
+  function moveNoWrap(delta) { selectedIndex = Nav.clamp(filtered.length, selectedIndex, delta) }
+  function pageMove(dir) { selectedIndex = Nav.page(filtered.length, selectedIndex, 1, rowsVisible, dir) }
+
+  // One key map for both styles. `horizontal` swaps the arrow axis for the
+  // side-scrolling Oneliner list; `inputOnly` leaves arrows to the text caret.
+  function handleKey(event, horizontal, inputOnly) {
+    switch (event.key) {
+    case Qt.Key_Escape:
+      cancelled(); close(); return true
+    case Qt.Key_Return:
+    case Qt.Key_Enter:
+      acceptCurrent(); return true
+    case Qt.Key_Tab:
+      move((event.modifiers & Qt.ShiftModifier) ? -1 : 1); return true
+    case Qt.Key_Backtab:
+      move(-1); return true
+    }
+    if (inputOnly)
+      return false
+    switch (event.key) {
+    case Qt.Key_Up: moveNoWrap(-1); return true
+    case Qt.Key_Down: moveNoWrap(1); return true
+    case Qt.Key_Left:
+      if (!horizontal)
+        return false
+      moveNoWrap(-1); return true
+    case Qt.Key_Right:
+      if (!horizontal)
+        return false
+      moveNoWrap(1); return true
+    case Qt.Key_PageUp: pageMove(-1); return true
+    case Qt.Key_PageDown: pageMove(1); return true
+    }
+    return false
+  }
 
   onQueryChanged: selectedIndex = 0
-  onVisibleChanged: { if (visible) { query = ""; selectedIndex = 0; _blockHover = true } else { query = ""; selectedIndex = 0 } }
-  onItemsChanged: { const f = filtered; if (f && selectedIndex >= f.length) selectedIndex = 0 }
-  onCancelled: { if (_resultState === "pending") { _resultState = "cancel"; _lastResult = "" } }
-  onAccepted: (item, idx) => console.log("[qmenu] accepted", JSON.stringify(item), idx)
+  onVisibleChanged: _reset()
+  onItemsChanged: if (selectedIndex >= filtered.length) selectedIndex = Math.max(0, filtered.length - 1)
 
   LazyLoader {
     active: root.visible && root.currentStyle === "Default"
@@ -133,12 +188,15 @@ Scope {
   }
 
   IpcHandler {
+    id: ipc
     target: "qmenu"
+    // Lets `qmenu` block on the selection instead of polling getResult.
+    signal result(string value)
     function toggle(): string { root.toggle(); return root.visible ? "open" : "closed" }
     function open(): string { root.open(); return "ok" }
     function close(): string { root.close(); return "ok" }
     function setPrompt(p: string): string { root.prompt = root._unwrapPrompt(p); return "ok" }
-    function setPlaceholder(p: string): string { root.placeholder = p; return "ok" }
+    function setPlaceholder(p: string): string { root.placeholder = root._unwrapPrompt(p); return "ok" }
     function setStyle(s: string): string {
       try {
         let v = root._parseStr(s)
