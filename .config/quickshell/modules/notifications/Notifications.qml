@@ -15,7 +15,6 @@ Scope {
   id: root
 
   readonly property int notifWidth: 420
-  readonly property int notifMaxHeight: 420
   readonly property int maxTracked: 20
   readonly property int outerMargin: 20
   readonly property int paddingV: 12
@@ -380,7 +379,7 @@ Scope {
   component NotificationCard: Rectangle {
     id: cardRoot
     required property Notification notif
-    property int maxCardHeight: root.notifMaxHeight
+    required property int maxCardHeight
 
     // The server nulls the model entry before the delegate is destroyed, so every
     // binding below has to tolerate a null notification.
@@ -539,8 +538,6 @@ Scope {
             font.pixelSize: 15
             font.bold: true
             wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-            maximumLineCount: 3
-            elide: Text.ElideRight
             textFormat: Text.PlainText
           }
 
@@ -552,8 +549,6 @@ Scope {
             font.family: root.uiFont
             font.pixelSize: 14
             wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-            maximumLineCount: 8
-            elide: Text.ElideRight
             textFormat: Text.RichText
             onLinkActivated: link => Qt.openUrlExternally(link)
           }

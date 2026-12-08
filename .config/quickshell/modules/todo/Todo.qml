@@ -83,6 +83,12 @@ Scope {
   function sanitize(s) { return String(s == null ? "" : s).replace(/[\t\r\n]+/g, " ") }
 
   // ── Storage ──────────────────────────────────────────────────────────
+  // Every entry carries a stable id: the ListView hands each delegate a copy
+  // of the object, so the editing row can only be matched by id, not by
+  // reference.
+  property int _nextId: 0
+  function makeEntry(done, text) { return { id: _nextId++, done: done, text: text } }
+
   function parse(raw) {
     const lines = String(raw || "").split("\n")
     const out = []
@@ -92,9 +98,9 @@ Scope {
       if (line === "") continue
       if ((line[0] === "0" || line[0] === "1") && line[1] === "\t") {
         const t = line.slice(2).trim()
-        if (t !== "") out.push({ done: line[0] === "1", text: t })
+        if (t !== "") out.push(makeEntry(line[0] === "1", t))
       } else if (line.trim() !== "") {
-        out.push({ done: false, text: line.trim() })
+        out.push(makeEntry(false, line.trim()))
       }
     }
     return out
@@ -175,7 +181,7 @@ Scope {
       return isNew ? null : entry
     }
     if (!isNew && t === entry.text) return entry
-    const next = { done: entry.done, text: t }
+    const next = { id: entry.id, done: entry.done, text: t }
     setEntry(realIndexOf(entry), next)
     return next
   }
@@ -217,7 +223,7 @@ Scope {
 
   function appendEmptyRow() {
     settleEdit()
-    const item = { done: false, text: "" }
+    const item = makeEntry(false, "")
     allEntries = allEntries.concat([item])
     _editEntry = item
     _editDraft = ""
@@ -240,7 +246,7 @@ Scope {
     idx = settleAt(idx)
     if (idx < 0) return
     const e = filtered[idx]
-    setEntry(realIndexOf(e), { done: !e.done, text: e.text })
+    setEntry(realIndexOf(e), { id: e.id, done: !e.done, text: e.text })
     select(idx)
   }
 
@@ -348,7 +354,7 @@ Scope {
                     id: addBtnRow
                     anchors.centerIn: parent
                     spacing: 6
-                    Text { text: "\uf055"; color: Theme.fg; font.family: Theme.nerdFont; font.pixelSize: 12 }
+                    Text { text: ""; color: Theme.fg; font.family: Theme.nerdFont; font.pixelSize: 12 }
                     Text { text: "Add Task"; color: Theme.fg; font.family: Theme.monoFont; font.pixelSize: 11; font.bold: true }
                   }
                   MouseArea {
@@ -357,7 +363,7 @@ Scope {
                     onClicked: root.appendEmptyRow()
                   }
                 }
-                Text { text: "\uf002"; color: Theme.fg; opacity: 0.85; font.family: Theme.nerdFont; font.pixelSize: 14 }
+                Text { text: ""; color: Theme.fg; opacity: 0.85; font.family: Theme.nerdFont; font.pixelSize: 14 }
                 TextInput {
                   id: searchField
                   Layout.fillWidth: true
@@ -386,7 +392,7 @@ Scope {
                 }
                 Text {
                   visible: searchField.text !== ""
-                  text: "\uf00d"; color: Theme.fg; opacity: 0.55
+                  text: ""; color: Theme.fg; opacity: 0.55
                   font.family: Theme.nerdFont; font.pixelSize: 12
                   MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.query = "" }
                 }
@@ -435,7 +441,7 @@ Scope {
                   id: del
                   required property var modelData
                   required property int index
-                  readonly property bool isEditing: root._editEntry !== null && del.modelData === root._editEntry
+                  readonly property bool isEditing: root._editEntry !== null && del.modelData.id === root._editEntry.id
 
                   width: listView.width - 15
                   height: root.rowHeight
@@ -460,7 +466,7 @@ Scope {
                     anchors.rightMargin: 14
                     spacing: 10
                     Text {
-                      text: del.modelData.done ? "\uf0135" : "\uf0131"
+                      text: del.modelData.done ? "󰄵" : "󰄱"
                       color: del.modelData.done ? Theme.accent : Theme.fg
                       opacity: del.modelData.done ? 1 : 0.7
                       font.family: Theme.nerdFont; font.pixelSize: 15
