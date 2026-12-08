@@ -36,11 +36,34 @@ switch-to-dir () {
 # Runs chpwd/precmd hooks and refreshes the prompt, shared by every
 # cycling widget below so the logic only lives in one place
 _dircycle-refresh () {
+	local -i ret=$?
 	local fn
-	for fn in chpwd $chpwd_functions precmd $precmd_functions; do
+	setopt localoptions
+
+	# Some precmd hooks (WezTerm's shell integration prints OSC 133;A, for
+	# example) expect the cursor at the start of the prompt line. Replaying
+	# them mid-line makes the terminal start a new line, so the redraw would
+	# land below the current prompt. Park the cursor at column 0 first.
+	print -rn -- $'\r'
+
+	for fn in $chpwd_functions; do
 		(( $+functions[$fn] )) && "$fn"
 	done
-	zle reset-prompt
+	for fn in $precmd_functions; do
+		(( $+functions[$fn] )) && "$fn"
+	done
+
+	# Let p10k drive the redraw. Calling zle reset-prompt directly races
+	# with p10k's own zle-line-pre-redraw hook, which redraws again and
+	# leaves a second copy of the prompt below the first one.
+	if (( $+functions[_p9k_reset_prompt] && $+parameters[__p9k_reset_state] )); then
+		__p9k_reset_state=2
+		_p9k_reset_prompt
+	elif zle; then
+		zle .reset-prompt
+	fi
+
+	return ret
 }
 
 insert-cycledleft () {
