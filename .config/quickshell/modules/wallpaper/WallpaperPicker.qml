@@ -495,17 +495,9 @@ Scope {
                   positionNow()
                 }
 
-                WheelHandler {
-                  acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                  onWheel: event => {
-                    const delta = event.angleDelta.y
-                    if (delta === 0) return
-                    const step = root.rowsVisible * grid.cellHeight
-                    const dir = delta > 0 ? -1 : 1
-                    const maxY = Math.max(0, grid.contentHeight - grid.height)
-                    grid.contentY = Math.max(0, Math.min(maxY, grid.contentY + dir * step))
-                    event.accepted = true
-                  }
+                FastWheel {
+                  view: grid
+                  rowsPerNotch: root.rowsVisible
                 }
 
                 delegate: Rectangle {

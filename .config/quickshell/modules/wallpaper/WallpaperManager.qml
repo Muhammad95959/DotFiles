@@ -5,7 +5,6 @@ import QtQuick
 import Quickshell
 
 import "."
-import "../common"
 
 // Random picking and the stable set/preview entry points. State and
 // persistence live in WallpaperState; the collection comes from

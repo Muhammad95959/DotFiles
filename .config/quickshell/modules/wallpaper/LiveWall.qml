@@ -6,7 +6,6 @@ import Quickshell.Hyprland
 import Quickshell.Io
 
 import "."
-import "../common"
 
 // Live wallpaper picker + IPC. The state itself is shared with the static
 // side, so only the target name and the mode differ.

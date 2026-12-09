@@ -6,7 +6,6 @@ import Quickshell.Hyprland
 import Quickshell.Io
 
 import "."
-import "../common"
 
 Scope {
   id: root

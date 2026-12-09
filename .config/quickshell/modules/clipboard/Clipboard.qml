@@ -5,7 +5,6 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Hyprland // GlobalShortcut
 import Quickshell.Io
-import Quickshell.Wayland
 
 import "../common"
 
@@ -1056,19 +1055,12 @@ Scope {
 
     Variants {
       model: clipRoot._screen ? [clipRoot._screen] : []
-      PanelWindow {
+      Modal {
         required property var modelData
         screen: modelData
         visible: clipRoot.visible
-        color: "transparent"
-        exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "quickshell-clipboard"
-        WlrLayershell.layer: WlrLayer.Overlay
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
-        anchors { top: true; bottom: true; left: true; right: true }
-
-        MouseArea { anchors.fill: parent; onClicked: clipRoot.close() }
-        Rectangle { anchors.fill: parent; color: Theme.dim }
+        namespace: "quickshell-clipboard"
+        onDismissed: clipRoot.close()
 
         Rectangle {
           width: parent.width
@@ -1453,17 +1445,19 @@ Scope {
                 anchors.leftMargin: 12
                 anchors.rightMargin: 12
                 spacing: 10
-                Text {
-                  text: clipRoot._wipeArmed ? "Shift+Del again to wipe everything" : "↵ Copy"
-                  color: clipRoot._wipeArmed ? Theme.urgent : Theme.fg
-                  font.family: Theme.monoFont
-                  font.pixelSize: 10
-                  font.bold: true
+                KeyHints {
+                  items: [
+                    {
+                      text: clipRoot._wipeArmed ? "Shift+Del again to wipe everything" : "↵ Copy",
+                      color: clipRoot._wipeArmed ? Theme.urgent : Theme.fg,
+                      opacity: 1
+                    },
+                    { text: "•", opacity: 0.3, bold: false },
+                    { text: "Del Delete", opacity: 0.7, bold: false },
+                    { text: "•", opacity: 0.3, bold: false },
+                    { text: "Esc Close", opacity: 0.7, bold: false }
+                  ]
                 }
-                Text { text: "•"; color: Theme.fg; opacity: 0.3; font.pixelSize: 10 }
-                Text { text: "Del Delete"; color: Theme.fg; opacity: 0.7; font.family: Theme.monoFont; font.pixelSize: 10 }
-                Text { text: "•"; color: Theme.fg; opacity: 0.3; font.pixelSize: 10 }
-                Text { text: "Esc Close"; color: Theme.fg; opacity: 0.7; font.family: Theme.monoFont; font.pixelSize: 10 }
                 Item { Layout.fillWidth: true }
                 Text {
                   visible: listModel.count < clipRoot._matched.length
