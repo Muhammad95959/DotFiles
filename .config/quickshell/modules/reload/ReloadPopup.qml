@@ -16,24 +16,24 @@ Scope {
     property int generation: 0
 
     function showPopup() {
-        Quickshell.inhibitReloadPopup()
-        root.generation++
-        popupLoader.loading = true
+        Quickshell.inhibitReloadPopup();
+        root.generation++;
+        popupLoader.loading = true;
     }
 
     Connections {
         target: Quickshell
 
         function onReloadCompleted() {
-            root.failed = false
-            root.errorString = ""
-            root.showPopup()
+            root.failed = false;
+            root.errorString = "";
+            root.showPopup();
         }
 
         function onReloadFailed(error: string) {
-            root.failed = true
-            root.errorString = error
-            root.showPopup()
+            root.failed = true;
+            root.errorString = error;
+            root.showPopup();
         }
     }
 
@@ -42,8 +42,14 @@ Scope {
 
         PanelWindow {
             id: popup
-            anchors { right: true; top: true }
-            margins { right: 16; top: Theme.barHeight + 12 }
+            anchors {
+                right: true
+                top: true
+            }
+            margins {
+                right: 16
+                top: Theme.barHeight + 12
+            }
 
             implicitWidth: Math.min(wrapper.implicitWidth, popup.maxWidth)
             implicitHeight: wrapper.implicitHeight
@@ -55,24 +61,24 @@ Scope {
 
             // ── Lifecycle ────────────────────────────────────────────
             function restartFade() {
-                fadeIn.stop()
-                holdTimer.stop()
-                fadeOut.stop()
-                contentItem.opacity = 0
-                fadeIn.start()
+                fadeIn.stop();
+                holdTimer.stop();
+                fadeOut.stop();
+                contentItem.opacity = 0;
+                fadeIn.start();
             }
 
             function dismiss() {
-                fadeIn.stop()
-                holdTimer.stop()
-                fadeOut.stop()
-                popupLoader.active = false
+                fadeIn.stop();
+                holdTimer.stop();
+                fadeOut.stop();
+                popupLoader.active = false;
             }
 
             function copy(text) {
-                Quickshell.clipboardText = text
-                popup.feedback = "Copied to clipboard"
-                feedbackReset.restart()
+                Quickshell.clipboardText = text;
+                popup.feedback = "Copied to clipboard";
+                feedbackReset.restart();
             }
 
             Component.onCompleted: restartFade()
@@ -80,7 +86,7 @@ Scope {
             Connections {
                 target: root
                 function onGenerationChanged() {
-                    popup.restartFade()
+                    popup.restartFade();
                 }
             }
 
@@ -130,11 +136,11 @@ Scope {
                 HoverHandler {
                     onHoveredChanged: {
                         if (hovered) {
-                            holdTimer.stop()
-                            fadeOut.stop()
-                            popup.contentItem.opacity = 1
+                            holdTimer.stop();
+                            fadeOut.stop();
+                            popup.contentItem.opacity = 1;
                         } else if (!fadeIn.running) {
-                            holdTimer.start()
+                            holdTimer.start();
                         }
                     }
                 }
@@ -147,20 +153,28 @@ Scope {
                             text: `Quickshell: ${root.failed ? "Config reload failed" : "Config reloaded"}`
                         }
 
-                        Item { Layout.fillWidth: true }
+                        Item {
+                            Layout.fillWidth: true
+                        }
 
                         ReloadButton {
                             visible: root.failed
                             onClicked: popup.copy(root.errorString)
 
-                            ReloadIcon { icon: "edit-copy"; label: "Copy" }
+                            ReloadIcon {
+                                icon: "edit-copy"
+                                label: "Copy"
+                            }
                         }
 
                         ReloadButton {
                             danger: true
                             onClicked: popup.dismiss()
 
-                            ReloadIcon { icon: "window-close"; label: "Close" }
+                            ReloadIcon {
+                                icon: "window-close"
+                                label: "Close"
+                            }
                         }
                     }
 
@@ -218,11 +232,12 @@ Scope {
                                 WheelHandler {
                                     acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                                     onWheel: event => {
-                                        const delta = event.angleDelta.y || event.pixelDelta.y
-                                        if (delta === 0) return
-                                        const maxY = Math.max(0, errorFlick.contentHeight - errorFlick.height)
-                                        errorFlick.contentY = Math.max(0, Math.min(maxY, errorFlick.contentY - delta))
-                                        event.accepted = true
+                                        const delta = event.angleDelta.y || event.pixelDelta.y;
+                                        if (delta === 0)
+                                            return;
+                                        const maxY = Math.max(0, errorFlick.contentHeight - errorFlick.height);
+                                        errorFlick.contentY = Math.max(0, Math.min(maxY, errorFlick.contentY - delta));
+                                        event.accepted = true;
                                     }
                                 }
                             }
@@ -236,7 +251,10 @@ Scope {
                     }
 
                     RowLayout {
-                        Text { text: "Run"; color: Theme.fg }
+                        Text {
+                            text: "Run"
+                            color: Theme.fg
+                        }
 
                         ReloadButton {
                             padding: 2
@@ -259,11 +277,13 @@ Scope {
                             }
                         }
 
-                        Text { text: "to view the log."; color: Theme.fg }
+                        Text {
+                            text: "to view the log."
+                            color: Theme.fg
+                        }
                     }
                 }
             }
         }
     }
 }
-

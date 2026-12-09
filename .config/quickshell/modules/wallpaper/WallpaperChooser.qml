@@ -8,26 +8,38 @@ import Quickshell.Io
 import "."
 
 Scope {
-  id: root
+    id: root
 
-  WallpaperPicker {
-    id: picker
-    mode: "static"
-  }
+    WallpaperPicker {
+        id: picker
+        mode: "static"
+    }
 
-  IpcHandler {
-    target: "wallpaper"
-    function toggle() { picker.toggle() }
-    function open() { picker.open() }
-    function close() { picker.close() }
-    function set(wallpaperPath: string) { picker.setPath(wallpaperPath) }
-    function preview(wallpaperPath: string) { picker.previewPath(wallpaperPath) }
-    function random() { WallpaperManager.setRandomWallpaper() }
-  }
+    IpcHandler {
+        target: "wallpaper"
+        function toggle() {
+            picker.toggle();
+        }
+        function open() {
+            picker.open();
+        }
+        function close() {
+            picker.close();
+        }
+        function set(wallpaperPath: string) {
+            picker.setPath(wallpaperPath);
+        }
+        function preview(wallpaperPath: string) {
+            picker.previewPath(wallpaperPath);
+        }
+        function random() {
+            WallpaperManager.setRandomWallpaper();
+        }
+    }
 
-  GlobalShortcut {
-    name: "wallpaperToggle"
-    description: "Toggle wallpaper chooser"
-    onPressed: picker.toggle()
-  }
+    GlobalShortcut {
+        name: "wallpaperToggle"
+        description: "Toggle wallpaper chooser"
+        onPressed: picker.toggle()
+    }
 }
