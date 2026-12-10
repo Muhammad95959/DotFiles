@@ -265,9 +265,9 @@ Scope {
         const i = filtered.indexOf(entry);
         if (i < 0)
             return;
-        _editEntry = entry;
         _editDraft = entry.text;
         _editIsNew = false;
+        _editEntry = entry;
         selectedIndex = i;
     }
 
@@ -275,9 +275,9 @@ Scope {
         settleEdit();
         const item = makeEntry(false, "");
         allEntries = allEntries.concat([item]);
-        _editEntry = item;
         _editDraft = "";
         _editIsNew = true;
+        _editEntry = item;
         selectedIndex = filtered.indexOf(item);
     }
 
