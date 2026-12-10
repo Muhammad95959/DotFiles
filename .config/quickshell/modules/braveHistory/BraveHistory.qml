@@ -28,7 +28,10 @@ Scope {
         visible ? close() : open();
     }
     function open() {
+        query = "";
+        selectedIndex = 0;
         visible = true;
+        refresh();
     }
     function close() {
         visible = false;
@@ -48,12 +51,6 @@ Scope {
     }
 
     onQueryChanged: selectedIndex = 0
-    onVisibleChanged: {
-        query = "";
-        selectedIndex = 0;
-        if (visible)
-            refresh();
-    }
 
     Process {
         id: proc

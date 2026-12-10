@@ -16,7 +16,7 @@ Scope {
         visible ? close() : open();
     }
     function open() {
-        visible = true;
+        // Reset before mapping so the first frame is already the fresh state.
         stage = "versions";
         query = "";
         selectedIndex = 0;
@@ -24,15 +24,13 @@ Scope {
         pendingKind = "version";
         pendingVersion = -1;
         pendingAvd = "";
+        visible = true;
         refresh();
         statusTimer.restart();
         emuTimer.restart();
     }
     function close() {
         visible = false;
-        query = "";
-        selectedIndex = 0;
-        stage = "versions";
     }
 
     readonly property string scriptPath: Quickshell.shellPath("modules/redroid/redroid.sh")

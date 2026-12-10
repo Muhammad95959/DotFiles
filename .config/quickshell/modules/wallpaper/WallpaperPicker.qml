@@ -162,10 +162,6 @@ Scope {
 
     function close() {
         visible = false;
-        hints.reset();
-        query = "";
-        selectedCategory = "All";
-        selectedIndex = 0;
     }
 
     function _syncSelection() {

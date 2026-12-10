@@ -436,8 +436,9 @@ Scope {
         selectedIndex = 0;
         _menuIndex = -1;
         _wipeArmed = false;
-        visible = true;
+        // Clear the field before mapping so the first frame is already empty.
         resetFieldText();
+        visible = true;
         refilter();
         showPreview();
         schedulePreview();
@@ -447,17 +448,11 @@ Scope {
     function close() {
         if (!visible && !_everOpened)
             return;
+        // Only hide and release resources. Query/selection/field text stay put:
+        // resetting them here rebuilds the list while the surface is torn down.
         visible = false;
-        _typed = "";
-        query = "";
-        _pageLimit = 2 * pageSize;
-        selectedIndex = 0;
-        _selId = "";
-        _pinTop = false;
-        _menuIndex = -1;
-        _wipeArmed = false;
+        queryTimer.stop();
         _wantPreview = null;
-        resetFieldText();
         if (decodeImagesProc.running)
             decodeImagesProc.running = false;
         const batch = _decodeBatch;

@@ -25,7 +25,7 @@ Scope {
         _prevPrompt = qmenu.prompt;
         qmenu.currentStyle = "Oneliner";
         qmenu.prompt = "Translate:";
-        qmenu.placeholder = "Translate · Auto AR ↔ EN";
+        qmenu.applyPlaceholder("Translate · Auto AR ↔ EN");
         qmenu.items = [];
         active = true;
         qmenu.open();

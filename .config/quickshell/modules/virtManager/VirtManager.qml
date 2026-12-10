@@ -98,14 +98,10 @@ Scope {
         ensureProc.running = true;
     }
 
+    // Closing only hides: resetting the stage/query here rebuilds the list
+    // while the surface is still being torn down.
     function close() {
         visible = false;
-        query = "";
-        selectedIndex = 0;
-        stage = "vms";
-        pendingVm = "";
-        pendingVmState = "";
-        loading = false;
     }
 
     function refresh() {

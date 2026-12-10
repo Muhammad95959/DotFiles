@@ -15,16 +15,66 @@ Scope {
     // keys) here only; frames, hint chips, readout, keyboard and IPC all
     // derive from this list.
     readonly property var options: [
-        { w: 1800, h: 825, hint: "a", key: Qt.Key_A },
-        { w: 1600, h: 900, hint: "s", key: Qt.Key_S },
-        { w: 1280, h: 720, hint: "d", key: Qt.Key_D },
-        { w: 960, h: 600, hint: "f", key: Qt.Key_F },
-        { w: 840, h: 525, hint: "g", key: Qt.Key_G },
-        { w: 800, h: 450, hint: "h", key: Qt.Key_H },
-        { w: 640, h: 360, hint: "j", key: Qt.Key_J },
-        { w: 480, h: 270, hint: "k", key: Qt.Key_K },
-        { w: 432, h: 243, hint: "l", key: Qt.Key_L },
-        { w: 320, h: 180, hint: ";", key: Qt.Key_Semicolon }
+        {
+            w: 1800,
+            h: 825,
+            hint: "a",
+            key: Qt.Key_A
+        },
+        {
+            w: 1600,
+            h: 900,
+            hint: "s",
+            key: Qt.Key_S
+        },
+        {
+            w: 1280,
+            h: 720,
+            hint: "d",
+            key: Qt.Key_D
+        },
+        {
+            w: 960,
+            h: 600,
+            hint: "f",
+            key: Qt.Key_F
+        },
+        {
+            w: 840,
+            h: 525,
+            hint: "g",
+            key: Qt.Key_G
+        },
+        {
+            w: 800,
+            h: 450,
+            hint: "h",
+            key: Qt.Key_H
+        },
+        {
+            w: 640,
+            h: 360,
+            hint: "j",
+            key: Qt.Key_J
+        },
+        {
+            w: 480,
+            h: 270,
+            hint: "k",
+            key: Qt.Key_K
+        },
+        {
+            w: 432,
+            h: 243,
+            hint: "l",
+            key: Qt.Key_L
+        },
+        {
+            w: 320,
+            h: 180,
+            hint: ";",
+            key: Qt.Key_Semicolon
+        }
     ]
 
     property bool visible: false

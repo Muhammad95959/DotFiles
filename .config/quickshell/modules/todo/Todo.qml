@@ -83,9 +83,9 @@ Scope {
     function close() {
         if (!visible)
             return;
+        // Commit the in-progress edit, then only hide. Clearing the query here
+        // would rebuild the list while the surface is being torn down.
         settleEdit();
-        query = "";
-        selectedIndex = 0;
         visible = false;
     }
 

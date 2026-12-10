@@ -16,21 +16,20 @@ Scope {
         visible ? close() : open();
     }
     function open() {
-        visible = true;
-        query = "";
-        selectedIndex = 0;
-        _showActions = false;
-        hints.reset();
-        refresh();
-    }
-    function close() {
-        visible = false;
+        // Reset before mapping so the first frame is already the fresh state.
         query = "";
         selectedIndex = 0;
         _showActions = false;
         hints.reset();
         _target = null;
         view = "All";
+        visible = true;
+        refresh();
+    }
+    // Closing only hides: resetting query/view here would rebuild the list and
+    // move the highlight while the surface is still being torn down.
+    function close() {
+        visible = false;
     }
 
     property string query: ""

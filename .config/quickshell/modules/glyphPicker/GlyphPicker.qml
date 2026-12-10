@@ -28,6 +28,8 @@ Scope {
             show(tab);
     }
     function show(tab) {
+        if (!tab || !visible)
+            _resetSections();
         if (tab) {
             currentTab = tab;
             setSection(tab, "All");
@@ -37,10 +39,10 @@ Scope {
         openTick++;
         ensureData();
     }
+    // Closing only hides: resetting the query/sections here rebuilds the
+    // filtered grid while the surface is still being torn down.
     function close() {
         visible = false;
-        _reset();
-        _resetSections();
     }
     function _reset() {
         query = "";

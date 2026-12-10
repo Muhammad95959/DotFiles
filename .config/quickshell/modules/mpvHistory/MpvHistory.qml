@@ -15,7 +15,12 @@ Scope {
         visible ? close() : open();
     }
     function open() {
+        hintState.reset();
+        query = "";
+        selectedIndex = 0;
+        sourceFilter = "All";
         visible = true;
+        refresh();
     }
     function close() {
         visible = false;
@@ -81,16 +86,6 @@ Scope {
 
     onQueryChanged: selectedIndex = 0
     onSourceFilterChanged: selectedIndex = 0
-    onVisibleChanged: {
-        hintState.reset();
-        query = "";
-        selectedIndex = 0;
-        if (visible) {
-            sourceFilter = "All";
-            refresh();
-        }
-    }
-
     function refresh() {
         if (proc.running)
             return;

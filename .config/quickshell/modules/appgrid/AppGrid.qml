@@ -15,9 +15,14 @@ Scope {
     property bool visible: false
 
     function toggle() {
-        visible = !visible;
+        visible ? close() : open();
     }
     function open() {
+        // Reset before mapping so the first frame is already the fresh state.
+        hintState.reset();
+        query = "";
+        selectedCategory = "All";
+        selectedIndex = 0;
         Apps.refresh();
         visible = true;
     }
@@ -131,13 +136,6 @@ Scope {
 
     // Selection is per result set: any change to the filter starts at the top.
     onFilteredAppsChanged: selectedIndex = 0
-
-    onVisibleChanged: {
-        hintState.reset();
-        query = "";
-        selectedCategory = "All";
-        selectedIndex = 0;
-    }
 
     function handleKey(event) {
         hintState.press(event);

@@ -132,24 +132,6 @@ Scope {
         selectedIndex = 0;
         actionIndex = 0;
     }
-    onVisibleChanged: {
-        hints.reset();
-        _showActions = false;
-        _targetEntry = null;
-        selectedIndex = 0;
-        actionIndex = 0;
-        _typed = "";
-        query = "";
-        if (visible) {
-            if (_roots.length > 0)
-                refresh();
-            else
-                envProc.running = true;
-        } else {
-            queryTimer.stop();
-            _fetchPending = false;
-        }
-    }
 
     function setTyped(t) {
         _typed = t;
@@ -177,12 +159,26 @@ Scope {
 
     function close() {
         visible = false;
+        queryTimer.stop();
+        _fetchPending = false;
     }
     function open() {
         if (visible)
             return;
         _screen = Screens.focusedScreen();
+        // Reset before mapping so the first frame is already the fresh state.
+        hints.reset();
+        _showActions = false;
+        _targetEntry = null;
+        selectedIndex = 0;
+        actionIndex = 0;
+        _typed = "";
+        query = "";
         visible = true;
+        if (_roots.length > 0)
+            refresh();
+        else
+            envProc.running = true;
     }
     function toggle() {
         visible ? close() : open();

@@ -102,21 +102,20 @@ Scope {
     function open() {
         _suppressHeightAnim = true;
         _everOpened = true;
-        visible = true;
+        // Reset before the surface is mapped so the first frame is already clean.
         query = "";
         selectedIndex = 0;
         calcProvider.reset();
         translateProvider.reset();
+        visible = true;
         refresh();
         Apps.refresh();
         Qt.callLater(() => _suppressHeightAnim = false);
     }
+    // Closing only hides: clearing the query here would rebuild the list and
+    // wipe the input text while the surface is still being torn down.
     function close() {
         visible = false;
-        query = "";
-        selectedIndex = 0;
-        calcProvider.reset();
-        translateProvider.reset();
     }
 
     function refresh() {

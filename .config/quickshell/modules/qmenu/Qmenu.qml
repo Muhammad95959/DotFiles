@@ -16,6 +16,8 @@ Scope {
     property string currentStyle: "Default"
     property string prompt: ""
     property string placeholder: "Search…"
+    // True once a caller sets a custom placeholder; open() then keeps it.
+    property bool _placeholderSet: false
     property var items: []
     property string query: ""
     property int selectedIndex: 0
@@ -60,12 +62,23 @@ Scope {
         query = "";
         selectedIndex = 0;
     }
+    // Callers that want a custom placeholder set it before open(); open() then
+    // leaves it alone instead of restoring the default.
+    function applyPlaceholder(p) {
+        placeholder = p;
+        _placeholderSet = true;
+    }
     function open() {
         _reset();
+        if (!_placeholderSet)
+            placeholder = "Search…";
+        _placeholderSet = false;
         _resultState = "pending";
         _lastResult = "";
         visible = true;
     }
+    // Closing only hides: clearing query/selection here would rebuild the list
+    // and move the highlight while the surface is still being torn down.
     function close() {
         if (_resultState === "pending") {
             _resultState = "cancel";
@@ -73,12 +86,9 @@ Scope {
             ipc.result("__CANCELLED__");
         }
         visible = false;
-        _reset();
-        placeholder = "Search…";
     }
     function forceClose() {
         visible = false;
-        _reset();
     }
 
     function _parseStr(s) {
@@ -219,7 +229,6 @@ Scope {
     }
 
     onQueryChanged: selectedIndex = 0
-    onVisibleChanged: _reset()
     onItemsChanged: if (selectedIndex >= filtered.length)
         selectedIndex = Math.max(0, filtered.length - 1)
 
@@ -265,7 +274,7 @@ Scope {
             return "ok";
         }
         function setPlaceholder(p: string): string {
-            root.placeholder = root._unwrapPrompt(p);
+            root.applyPlaceholder(root._unwrapPrompt(p));
             return "ok";
         }
         function setStyle(s: string): string {
