@@ -45,30 +45,10 @@ Scope {
         visible = false;
     }
 
-    // Screen-local work area: reserved space (the bar) is excluded, and the
-    // coordinates are relative to the overlay, which covers one screen.
-    function workArea(scr, fallbackW, fallbackH) {
-        const mon = Screens.monitorFor(scr);
-        const r = mon && mon.lastIpcObject ? mon.lastIpcObject.reserved : null;
-        const ok = r && r.length === 4;
-        const left = ok ? r[0] : 0;
-        const top = ok ? r[1] : 0;
-        const right = ok ? r[2] : 0;
-        const bottom = ok ? r[3] : 0;
-        const sw = Screens.widthOf(scr, fallbackW || 0);
-        const sh = Screens.heightOf(scr, fallbackH || 0);
-        return {
-            x: left,
-            y: top,
-            w: Math.max(1, sw - left - right),
-            h: Math.max(1, sh - top - bottom)
-        };
-    }
-
     // Presets are authored for 1080p; oversized ones shrink to keep a small
     // inset inside the work area. `area` lets callers reuse an existing lookup.
     function fit(w, h, area) {
-        const a = area || workArea(_screen || Screens.focusedScreen(), w, h);
+        const a = area || Screens.workArea(_screen || Screens.focusedScreen(), w, h);
         const inset = 12;
         const k = Math.min(1, (a.w - inset * 2) / w, (a.h - inset * 2) / h);
         return {
@@ -159,7 +139,7 @@ Scope {
                 anchors.fill: parent
                 focus: true
 
-                readonly property var area: root.workArea(root._screen, width, height)
+                readonly property var area: Screens.workArea(root._screen, width, height)
                 readonly property int chipW: 26
                 readonly property int chipH: 22
 

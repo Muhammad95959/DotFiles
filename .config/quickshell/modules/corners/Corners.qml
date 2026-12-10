@@ -17,7 +17,16 @@ Scope {
 
     readonly property int edgeMargin: 10
     readonly property int cellGap: 8
+    readonly property int hintInset: 112
     readonly property var defaultSize: [800, 450]
+    // Tiled windows get a sane floating size when centered, matching the
+    // float-toggle keybind. Floating windows keep their own size.
+    readonly property var centerSize: [1600, 900]
+
+    property int selectedIndex: -1
+    // Floating windows are only moved, so the preview mirrors their real size.
+    property bool activeFloating: false
+    property var activeSize: defaultSize
 
     function open() {
         visible = true;
@@ -29,11 +38,6 @@ Scope {
     function close() {
         visible = false;
     }
-
-    property int selectedIndex: -1
-    // Floating windows are only moved, so the preview mirrors their real size.
-    property bool activeFloating: false
-    property var activeSize: defaultSize
 
     readonly property var zones: [
         {
@@ -119,6 +123,9 @@ Scope {
         }
     ]
 
+    readonly property int maxRow: zones.reduce((m, z) => Math.max(m, z.row), 0)
+    readonly property int maxCol: zones.reduce((m, z) => Math.max(m, z.col), 0)
+
     function zoneAt(idx) {
         if (idx < 0 || idx >= zones.length)
             return null;
@@ -132,20 +139,18 @@ Scope {
         return -1;
     }
 
-    // Usable area: everything below the bar, inset from the screen edges.
-    function bounds(sw, sh) {
-        const ux = edgeMargin;
-        const uy = Theme.barHeight + edgeMargin;
+    // Work area plus an edge inset, in screen-local logical pixels.
+    function bounds(a) {
         return {
-            ux: ux,
-            uy: uy,
-            uw: Math.max(1, sw - edgeMargin * 2),
-            uh: Math.max(1, sh - uy - edgeMargin)
+            ux: a.x + edgeMargin,
+            uy: a.y + edgeMargin,
+            uw: Math.max(1, a.w - edgeMargin * 2),
+            uh: Math.max(1, a.h - edgeMargin * 2)
         };
     }
 
-    function cellFor(z, sw, sh) {
-        const b = bounds(sw, sh);
+    function cellFor(z, a) {
+        const b = bounds(a);
         const hw = Math.max(1, Math.round((b.uw - cellGap) / 2));
         const hh = Math.max(1, Math.round((b.uh - cellGap) / 2));
         return {
@@ -155,8 +160,8 @@ Scope {
     }
 
     // Places a fixed-size rect in a zone, corner- and edge-anchored by col/row.
-    function placeRect(z, sw, sh, w, h) {
-        const b = bounds(sw, sh);
+    function placeRect(z, a, w, h) {
+        const b = bounds(a);
         const cx = z.col === 0 ? b.ux : (z.col === 1 ? b.ux + (b.uw - w) / 2 : b.ux + b.uw - w);
         const cy = z.row === 0 ? b.uy : (z.row === 1 ? b.uy + (b.uh - h) / 2 : b.uy + b.uh - h);
         return {
@@ -167,54 +172,60 @@ Scope {
         };
     }
 
-    function geomFor(idx, sw, sh) {
+    function geomFor(idx, a) {
         const z = zoneAt(idx);
         if (!z)
             return {
                 x: 0,
                 y: 0,
-                w: 100,
-                h: 100
+                w: 0,
+                h: 0
             };
-        const c = cellFor(z, sw, sh);
-        return placeRect(z, sw, sh, c.w, c.h);
+        const c = cellFor(z, a);
+        return placeRect(z, a, c.w, c.h);
     }
 
-    function hintPos(idx, sw, sh) {
+    // Center size for a tiled window, shrunk only if the work area is smaller.
+    function centerFit(a) {
+        const b = bounds(a);
+        const k = Math.min(1, b.uw / centerSize[0], b.uh / centerSize[1]);
+        return [Math.max(1, Math.round(centerSize[0] * k)), Math.max(1, Math.round(centerSize[1] * k))];
+    }
+
+    function hintPos(idx, a) {
         const z = zoneAt(idx);
         if (!z)
             return {
-                x: sw / 2,
-                y: sh / 2
+                x: a.x + a.w / 2,
+                y: a.y + a.h / 2
             };
-        const inset = 112;
-        const b = bounds(sw, sh);
+        const b = bounds(a);
+        // Pull the grid in on small work areas so the three rows still fit.
+        const inset = Math.min(hintInset, Math.max(48, Math.round(Math.min(b.uw, b.uh) / 2) - 84));
         return {
-            x: z.col === 0 ? inset : (z.col === 1 ? sw / 2 : sw - inset),
+            x: z.col === 0 ? b.ux + inset : (z.col === 1 ? b.ux + b.uw / 2 : b.ux + b.uw - inset),
             y: z.row === 0 ? b.uy + inset : (z.row === 1 ? b.uy + b.uh / 2 : b.uy + b.uh - inset)
         };
     }
 
-    property string _winJson: ""
     property var _winCb: null
 
     function _queryWindow(cb) {
+        // An in-flight query already targets the same window; the newest
+        // callback wins and the shared result is handed to it.
         _winCb = cb;
-        // An in-flight query already targets the same window; reuse its result.
-        if (winProc.running)
-            return;
-        _winJson = "";
-        winProc.running = true;
+        if (!winProc.running)
+            winProc.running = true;
     }
 
-    function _winDone() {
+    function _winDone(raw) {
         if (!_winCb)
             return;
         const cb = _winCb;
         _winCb = null;
         let info = {};
         try {
-            info = JSON.parse(_winJson || "{}");
+            info = JSON.parse(raw || "{}");
         } catch (e) {
             console.warn("corners: bad activewindow json", e);
         }
@@ -226,12 +237,8 @@ Scope {
         command: ["hyprctl", "activewindow", "-j"]
         stdout: StdioCollector {
             waitForEnd: true
-            onStreamFinished: {
-                root._winJson = String(text || "");
-                root._winDone();
-            }
+            onStreamFinished: root._winDone(String(text || ""))
         }
-        onExited: root._winDone()
     }
 
     function _applyInfo(info) {
@@ -245,31 +252,32 @@ Scope {
             activeSize = info.size;
     }
 
-    function snapAt(idx, sw, sh) {
+    function snapAt(idx, area) {
         const z = zoneAt(idx);
         if (!z)
             return;
-        if (z.key === "center") {
-            Hypr.batch([Hypr.floatOn(), Hypr.center()]);
-            close();
-            return;
-        }
-        _queryWindow(info => _place(info, z, sw, sh));
+        _queryWindow(info => _place(info, z, area));
     }
 
-    function _place(info, z, sw, sh) {
+    function _place(info, z, area) {
         if (!info.address) {
             close();
             return;
         }
         const cmds = [Hypr.floatOn()];
-        if (info.floating) {
+        if (z.key === "center") {
+            if (!info.floating) {
+                const sz = centerFit(area);
+                cmds.push(Hypr.resize(sz[0], sz[1]));
+            }
+            cmds.push(Hypr.center());
+        } else if (info.floating) {
             const sz = info.size || defaultSize;
-            const p = placeRect(z, sw, sh, sz[0], sz[1]);
+            const p = placeRect(z, area, sz[0], sz[1]);
             cmds.push(Hypr.move(p.x, p.y));
         } else {
-            const c = cellFor(z, sw, sh);
-            const g = placeRect(z, sw, sh, c.w, c.h);
+            const c = cellFor(z, area);
+            const g = placeRect(z, area, c.w, c.h);
             cmds.push(Hypr.resize(g.w, g.h), Hypr.move(g.x, g.y));
         }
         Hypr.batch(cmds);
@@ -282,8 +290,8 @@ Scope {
             selectedIndex = indexOf("key", "center");
             return;
         }
-        const nr = Math.min(2, Math.max(0, z.row + dr));
-        const nc = Math.min(2, Math.max(0, z.col + dc));
+        const nr = Math.min(maxRow, Math.max(0, z.row + dr));
+        const nc = Math.min(maxCol, Math.max(0, z.col + dc));
         for (let i = 0; i < zones.length; i++) {
             if (zones[i].row === nr && zones[i].col === nc) {
                 selectedIndex = i;
@@ -298,6 +306,7 @@ Scope {
         Variants {
             model: Quickshell.screens
             PanelWindow {
+                id: panel
                 required property var modelData
                 screen: modelData
                 color: "transparent"
@@ -316,6 +325,8 @@ Scope {
                     id: overlay
                     anchors.fill: parent
                     focus: true
+                    readonly property var scr: panel.modelData
+                    readonly property var wa: Screens.workArea(scr, width, height)
                     // never assume cursor position until it first moves
                     property bool mouseArmed: false
 
@@ -331,17 +342,17 @@ Scope {
                     }
 
                     Rectangle {
-                        x: parent.width / 2
-                        y: Theme.barHeight
+                        x: Math.round(overlay.wa.x + overlay.wa.w / 2)
+                        y: overlay.wa.y
                         width: 1
-                        height: parent.height - Theme.barHeight
+                        height: overlay.wa.h
                         color: Theme.fg
                         opacity: 0.07
                     }
                     Rectangle {
-                        x: 0
-                        y: (Theme.barHeight + parent.height) / 2
-                        width: parent.width
+                        x: overlay.wa.x
+                        y: Math.round(overlay.wa.y + overlay.wa.h / 2)
+                        width: overlay.wa.w
                         height: 1
                         color: Theme.fg
                         opacity: 0.07
@@ -359,12 +370,13 @@ Scope {
                                     w: 0,
                                     h: 0
                                 };
-                            if (z.key === "center" || root.activeFloating) {
-                                const b = root.bounds(overlay.width, overlay.height);
-                                const sz = root.activeSize;
-                                return root.placeRect(z, overlay.width, overlay.height, Math.min(sz[0], b.uw), Math.min(sz[1], b.uh));
+                            if (z.key === "center") {
+                                const sz = root.activeFloating ? root.activeSize : root.centerFit(overlay.wa);
+                                return root.placeRect(z, overlay.wa, sz[0], sz[1]);
                             }
-                            return root.geomFor(root.selectedIndex, overlay.width, overlay.height);
+                            if (root.activeFloating)
+                                return root.placeRect(z, overlay.wa, root.activeSize[0], root.activeSize[1]);
+                            return root.geomFor(root.selectedIndex, overlay.wa);
                         }
                         property real pop: 1
                         visible: root.selectedIndex >= 0
@@ -408,7 +420,7 @@ Scope {
                             id: hintRoot
                             required property var modelData
                             required property int index
-                            property var pos: root.hintPos(index, overlay.width, overlay.height)
+                            property var pos: root.hintPos(index, overlay.wa)
                             property bool isSel: root.selectedIndex === index
                             property bool isCenter: modelData.key === "center"
                             width: 140
@@ -426,11 +438,10 @@ Scope {
                                     overlay.mouseArmed = true;
                                     root.selectedIndex = hintRoot.index;
                                 }
-                                onClicked: root.snapAt(hintRoot.index, overlay.width, overlay.height)
+                                onClicked: root.snapAt(hintRoot.index, overlay.wa)
                             }
 
                             Item {
-                                id: popper
                                 anchors.centerIn: parent
                                 width: 64
                                 height: 64
@@ -539,14 +550,14 @@ Scope {
                             return;
                         }
                         if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                            root.snapAt(root.selectedIndex, overlay.width, overlay.height);
+                            root.snapAt(root.selectedIndex, overlay.wa);
                             event.accepted = true;
                             return;
                         }
                         const idx = root.indexOf("qt", event.key);
                         if (idx >= 0) {
                             root.selectedIndex = idx;
-                            root.snapAt(idx, overlay.width, overlay.height);
+                            root.snapAt(idx, overlay.wa);
                             event.accepted = true;
                             return;
                         }
@@ -577,7 +588,7 @@ Scope {
             if (idx < 0)
                 return "unknown corner: " + corner;
             const scr = Screens.focusedScreen();
-            root.snapAt(idx, Screens.widthOf(scr, 1920), Screens.heightOf(scr, 1080));
+            root.snapAt(idx, Screens.workArea(scr, Screens.widthOf(scr, 1920), Screens.heightOf(scr, 1080)));
             return "ok";
         }
     }
