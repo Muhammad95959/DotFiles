@@ -344,58 +344,62 @@ Scope {
     // model so existing cards (and their dismiss timers) are never recreated.
     readonly property int trackedCount: server.trackedNotifications.values.length
 
-    Variants {
-        model: Quickshell.screens
-        PanelWindow {
-            id: win
-            required property var modelData
-            screen: modelData
+    LazyLoader {
+        active: root.trackedCount > 0
 
-            readonly property int availableWidth: Math.max(1, (screen ? screen.width : root.notifWidth) - root.outerMargin * 2)
-            readonly property int availableHeight: Math.max(1, (screen ? screen.height : 1080) - Theme.barHeight - root.outerMargin * 2)
+        Variants {
+            model: Quickshell.screens
+            PanelWindow {
+                id: win
+                required property var modelData
+                screen: modelData
 
-            color: "transparent"
-            exclusionMode: ExclusionMode.Ignore
-            WlrLayershell.layer: WlrLayer.Overlay
-            WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-            WlrLayershell.namespace: "quickshell-notifications"
+                readonly property int availableWidth: Math.max(1, (screen ? screen.width : root.notifWidth) - root.outerMargin * 2)
+                readonly property int availableHeight: Math.max(1, (screen ? screen.height : 1080) - Theme.barHeight - root.outerMargin * 2)
 
-            // Anchored top-right and sized to the notification area so clicks outside pass through.
-            anchors {
-                top: true
-                right: true
-            }
-            margins {
-                top: Theme.barHeight + root.outerMargin
-                right: root.outerMargin
-            }
-            implicitWidth: Math.min(root.notifWidth, availableWidth)
-            implicitHeight: Math.min(list.contentHeight, availableHeight)
-            visible: root.trackedCount > 0
+                color: "transparent"
+                exclusionMode: ExclusionMode.Ignore
+                WlrLayershell.layer: WlrLayer.Overlay
+                WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+                WlrLayershell.namespace: "quickshell-notifications"
 
-            ListView {
-                id: list
-                anchors.fill: parent
-                model: server.trackedNotifications
-                spacing: 10
-                // Oldest first in the model, newest at the visual top.
-                verticalLayoutDirection: ListView.BottomToTop
-                boundsBehavior: Flickable.StopAtBounds
-                interactive: contentHeight > height
-                cacheBuffer: 2000
+                // Anchored top-right and sized to the notification area so clicks outside pass through.
+                anchors {
+                    top: true
+                    right: true
+                }
+                margins {
+                    top: Theme.barHeight + root.outerMargin
+                    right: root.outerMargin
+                }
+                implicitWidth: Math.min(root.notifWidth, availableWidth)
+                implicitHeight: Math.min(list.contentHeight, availableHeight)
+                visible: root.trackedCount > 0
 
-                // In BottomToTop, the newest item sits at the model end, which the
-                // view exposes as atYBeginning.
-                property bool followNewest: true
-                onCountChanged: if (followNewest)
-                    Qt.callLater(positionViewAtEnd)
-                onMovementStarted: followNewest = false
-                onMovementEnded: followNewest = atYBeginning
+                ListView {
+                    id: list
+                    anchors.fill: parent
+                    model: server.trackedNotifications
+                    spacing: 10
+                    // Oldest first in the model, newest at the visual top.
+                    verticalLayoutDirection: ListView.BottomToTop
+                    boundsBehavior: Flickable.StopAtBounds
+                    interactive: contentHeight > height
+                    cacheBuffer: 2000
 
-                delegate: NotificationCard {
-                    required property Notification modelData
-                    notif: modelData
-                    maxCardHeight: win.availableHeight
+                    // In BottomToTop, the newest item sits at the model end, which the
+                    // view exposes as atYBeginning.
+                    property bool followNewest: true
+                    onCountChanged: if (followNewest)
+                        Qt.callLater(positionViewAtEnd)
+                    onMovementStarted: followNewest = false
+                    onMovementEnded: followNewest = atYBeginning
+
+                    delegate: NotificationCard {
+                        required property Notification modelData
+                        notif: modelData
+                        maxCardHeight: win.availableHeight
+                    }
                 }
             }
         }

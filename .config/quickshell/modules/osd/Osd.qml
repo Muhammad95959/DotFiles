@@ -541,126 +541,130 @@ Scope {
         }
     }
 
-    Variants {
-        model: Quickshell.screens
-        PanelWindow {
-            required property var modelData
-            screen: modelData
-            visible: osdRoot.mapped
-            color: "transparent"
-            WlrLayershell.namespace: "quickshell-osd"
-            WlrLayershell.layer: WlrLayer.Overlay
-            WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-            exclusionMode: ExclusionMode.Ignore
-            anchors {
-                top: true
-                bottom: true
-                left: true
-                right: true
-            }
-            mask: Region {}
+    LazyLoader {
+        active: osdRoot.mapped
 
-            Rectangle {
-                width: osdRoot.hasProgress ? Math.max(280, row.implicitWidth + 32) : Math.max(240, row.implicitWidth + 32)
-                height: 72
-                radius: Theme.radiusLg
-                color: Qt.alpha(Theme.bg, 0.867)
-                border.color: Qt.alpha(Theme.border, 0.75)
-                border.width: 1
-                anchors.horizontalCenter: parent.horizontalCenter
-                anchors.bottom: parent.bottom
-                anchors.bottomMargin: 48
-                opacity: osdRoot.opened ? 1 : 0
-                Behavior on opacity {
-                    NumberAnimation {
-                        duration: 140
-                        easing.type: Easing.OutCubic
-                    }
+        Variants {
+            model: Quickshell.screens
+            PanelWindow {
+                required property var modelData
+                screen: modelData
+                visible: osdRoot.mapped
+                color: "transparent"
+                WlrLayershell.namespace: "quickshell-osd"
+                WlrLayershell.layer: WlrLayer.Overlay
+                WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+                exclusionMode: ExclusionMode.Ignore
+                anchors {
+                    top: true
+                    bottom: true
+                    left: true
+                    right: true
                 }
+                mask: Region {}
 
-                Row {
-                    id: row
-                    anchors.centerIn: parent
-                    spacing: 16
-
-                    Text {
-                        text: osdRoot.connecting && osdRoot.iconKey === "wifi" ? osdRoot._wifiFrames[osdRoot._iconFrame] : osdRoot.icon
-                        color: osdRoot.mutedTint ? Qt.alpha(Theme.fg, 0.45) : Theme.fg
-                        font.family: Theme.nerdFont
-                        font.pixelSize: 28
-                        width: 36
-                        horizontalAlignment: Text.AlignHCenter
-                        anchors.verticalCenter: parent.verticalCenter
+                Rectangle {
+                    width: osdRoot.hasProgress ? Math.max(280, row.implicitWidth + 32) : Math.max(240, row.implicitWidth + 32)
+                    height: 72
+                    radius: Theme.radiusLg
+                    color: Qt.alpha(Theme.bg, 0.867)
+                    border.color: Qt.alpha(Theme.border, 0.75)
+                    border.width: 1
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: 48
+                    opacity: osdRoot.opened ? 1 : 0
+                    Behavior on opacity {
+                        NumberAnimation {
+                            duration: 140
+                            easing.type: Easing.OutCubic
+                        }
                     }
 
-                    Rectangle {
-                        visible: osdRoot.hasProgress
-                        width: 132
-                        height: 6
-                        radius: 3
-                        color: Qt.alpha(Theme.fg, 0.22)
-                        anchors.verticalCenter: parent.verticalCenter
-                        clip: true
-                        Rectangle {
-                            height: parent.height
-                            width: {
-                                if (!osdRoot.hasProgress)
-                                    return 0;
-                                if (osdRoot.maxValue === 150) {
-                                    const pct100 = 100 / 150 * parent.width;
-                                    const filled = parent.width * (osdRoot.value / osdRoot.maxValue);
-                                    return Math.min(filled, pct100);
-                                }
-                                return parent.width * (osdRoot.value / osdRoot.maxValue);
-                            }
-                            radius: 3
+                    Row {
+                        id: row
+                        anchors.centerIn: parent
+                        spacing: 16
+
+                        Text {
+                            text: osdRoot.connecting && osdRoot.iconKey === "wifi" ? osdRoot._wifiFrames[osdRoot._iconFrame] : osdRoot.icon
                             color: osdRoot.mutedTint ? Qt.alpha(Theme.fg, 0.45) : Theme.fg
-                            Behavior on width {
-                                enabled: osdRoot.opened
-                                NumberAnimation {
-                                    duration: 140
-                                    easing.type: Easing.OutCubic
-                                }
-                            }
+                            font.family: Theme.nerdFont
+                            font.pixelSize: 28
+                            width: 36
+                            horizontalAlignment: Text.AlignHCenter
+                            anchors.verticalCenter: parent.verticalCenter
                         }
-                        Rectangle {
-                            visible: osdRoot.hasProgress && osdRoot.maxValue === 150 && osdRoot.value > 100
-                            height: parent.height
-                            width: parent.width * (Math.max(0, osdRoot.value - 100) / osdRoot.maxValue)
-                            x: parent.width * (100 / 150)
-                            radius: 3
-                            color: osdRoot.mutedTint ? Qt.alpha(Theme.fg, 0.25) : Theme.urgent
-                            Behavior on width {
-                                enabled: osdRoot.opened
-                                NumberAnimation {
-                                    duration: 140
-                                    easing.type: Easing.OutCubic
-                                }
-                            }
-                        }
-                    }
 
-                    Text {
-                        visible: osdRoot.message !== "" && osdRoot.hasProgress
-                        text: osdRoot.message
-                        color: osdRoot.mutedTint ? Qt.alpha(Theme.fg, 0.60) : Theme.fg
-                        font.family: Theme.monoFont
-                        font.pixelSize: 15
-                        font.bold: true
-                        width: Math.min(220, Math.max(36, implicitWidth))
-                        horizontalAlignment: Text.AlignRight
-                        elide: Text.ElideRight
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
-                    Text {
-                        visible: osdRoot.message !== "" && !osdRoot.hasProgress
-                        text: osdRoot.message
-                        color: Theme.fg
-                        font.family: Theme.monoFont
-                        font.pixelSize: 13
-                        font.bold: true
-                        horizontalAlignment: Text.AlignLeft
-                        anchors.verticalCenter: parent.verticalCenter
+                        Rectangle {
+                            visible: osdRoot.hasProgress
+                            width: 132
+                            height: 6
+                            radius: 3
+                            color: Qt.alpha(Theme.fg, 0.22)
+                            anchors.verticalCenter: parent.verticalCenter
+                            clip: true
+                            Rectangle {
+                                height: parent.height
+                                width: {
+                                    if (!osdRoot.hasProgress)
+                                        return 0;
+                                    if (osdRoot.maxValue === 150) {
+                                        const pct100 = 100 / 150 * parent.width;
+                                        const filled = parent.width * (osdRoot.value / osdRoot.maxValue);
+                                        return Math.min(filled, pct100);
+                                    }
+                                    return parent.width * (osdRoot.value / osdRoot.maxValue);
+                                }
+                                radius: 3
+                                color: osdRoot.mutedTint ? Qt.alpha(Theme.fg, 0.45) : Theme.fg
+                                Behavior on width {
+                                    enabled: osdRoot.opened
+                                    NumberAnimation {
+                                        duration: 140
+                                        easing.type: Easing.OutCubic
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                visible: osdRoot.hasProgress && osdRoot.maxValue === 150 && osdRoot.value > 100
+                                height: parent.height
+                                width: parent.width * (Math.max(0, osdRoot.value - 100) / osdRoot.maxValue)
+                                x: parent.width * (100 / 150)
+                                radius: 3
+                                color: osdRoot.mutedTint ? Qt.alpha(Theme.fg, 0.25) : Theme.urgent
+                                Behavior on width {
+                                    enabled: osdRoot.opened
+                                    NumberAnimation {
+                                        duration: 140
+                                        easing.type: Easing.OutCubic
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            visible: osdRoot.message !== "" && osdRoot.hasProgress
+                            text: osdRoot.message
+                            color: osdRoot.mutedTint ? Qt.alpha(Theme.fg, 0.60) : Theme.fg
+                            font.family: Theme.monoFont
+                            font.pixelSize: 15
+                            font.bold: true
+                            width: Math.min(220, Math.max(36, implicitWidth))
+                            horizontalAlignment: Text.AlignRight
+                            elide: Text.ElideRight
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                            visible: osdRoot.message !== "" && !osdRoot.hasProgress
+                            text: osdRoot.message
+                            color: Theme.fg
+                            font.family: Theme.monoFont
+                            font.pixelSize: 13
+                            font.bold: true
+                            horizontalAlignment: Text.AlignLeft
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
                     }
                 }
             }
