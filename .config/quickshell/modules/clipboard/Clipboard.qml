@@ -116,7 +116,7 @@ Scope {
             starts.pop();
         _starts = starts;
         _lineCount = starts.length;
-        _lcBlob = text.toLowerCase();
+        _lcBlob = (text.indexOf("\u0000") >= 0 ? text.replace(/\u0000/g, "") : text).toLowerCase();
         _fullLoaded = full;
     }
 
@@ -163,6 +163,38 @@ Scope {
         return -1;
     }
 
+    // cliphist stores raw bytes without a charset; ASCII-dominant UTF-16 shows
+    // up as NULs on every other byte in the list preview
+    function utf16Endian(body) {
+        const n = Math.min(body.length, 200);
+        const units = Math.floor(n / 2);
+        if (units < 2)
+            return "";
+        let even = 0;
+        let odd = 0;
+        for (let i = 0; i < n; i++) {
+            if (body.charCodeAt(i) !== 0)
+                continue;
+            if (i % 2 === 0)
+                even++;
+            else
+                odd++;
+        }
+        if (odd >= units * 0.5 && even <= units * 0.05)
+            return "le";
+        if (even >= units * 0.5 && odd <= units * 0.05)
+            return "be";
+        return "";
+    }
+
+    function utf16Pipe(endian) {
+        if (endian === "le")
+            return "iconv -c -f UTF-16LE -t UTF-8 | ";
+        if (endian === "be")
+            return "iconv -c -f UTF-16BE -t UTF-8 | ";
+        return "";
+    }
+
     function cleanPreview(s) {
         if (s.indexOf("\u0000") >= 0)
             s = s.replace(/\u0000/g, "");
@@ -179,7 +211,8 @@ Scope {
         const id = line.substring(0, tab).trim();
         if (!id)
             return null;
-        const raw = line.substring(tab + 1).trim();
+        const body = line.substring(tab + 1);
+        const raw = body.trim();
         if (raw.indexOf("<meta http-equiv=") >= 0)
             return null;
         const isImage = raw.indexOf("[[ binary data") >= 0;
@@ -195,6 +228,7 @@ Scope {
             id: id,
             preview: cleanPreview(raw),
             isImage: isImage,
+            utf16: isImage ? "" : utf16Endian(body),
             ext: ext,
             mime: mime,
             thumbPath: (isImage && ext !== "") ? thumbDir + "/" + id + "." + ext : "",
@@ -509,14 +543,16 @@ Scope {
         _restoreMime = "";
         if (restoreProc.running)
             restoreProc.running = false;
-        copyProc.command = ["sh", "-c", "exec cliphist decode \"$1\" | wl-copy -t \"$2\"", "sh", e.id, e.mime];
+        copyProc.command = ["sh", "-c", "exec cliphist decode \"$1\" | " + utf16Pipe(e.utf16) + "wl-copy -t \"$2\"", "sh", e.id, e.mime];
         copyProc.running = true;
     }
 
     function startRestore(id, mime) {
-        if (!id || lineIndexOfId(id) < 0)
+        const i = lineIndexOfId(id);
+        if (i < 0)
             return;
-        restoreProc.command = ["sh", "-c", "exec cliphist decode \"$1\" | wl-copy -t \"$2\"", "sh", id, mime];
+        const e = entryFor(i);
+        restoreProc.command = ["sh", "-c", "exec cliphist decode \"$1\" | " + utf16Pipe(e ? e.utf16 : "") + "wl-copy -t \"$2\"", "sh", id, mime];
         restoreProc.running = true;
     }
 
@@ -771,7 +807,7 @@ Scope {
                 return;
             if (previewProc.running)
                 return;
-            previewProc.command = ["sh", "-c", "printf '__ID__%s\\n' \"$1\"; exec cliphist decode \"$1\" 2>/dev/null | head -c " + maxPreviewChars, "sh", e.id];
+            previewProc.command = ["sh", "-c", "printf '__ID__%s\\n' \"$1\"; exec cliphist decode \"$1\" 2>/dev/null | " + utf16Pipe(e.utf16) + "head -c " + maxPreviewChars, "sh", e.id];
             previewProc.running = true;
         }
     }
@@ -816,7 +852,7 @@ Scope {
             return;
         if (previewCached(e.id) !== null)
             return;
-        prefetchProc.command = ["sh", "-c", "printf '__ID__%s\\n' \"$1\"; exec cliphist decode \"$1\" 2>/dev/null | head -c " + maxPreviewChars, "sh", e.id];
+        prefetchProc.command = ["sh", "-c", "printf '__ID__%s\\n' \"$1\"; exec cliphist decode \"$1\" 2>/dev/null | " + utf16Pipe(e.utf16) + "head -c " + maxPreviewChars, "sh", e.id];
         prefetchProc.running = true;
     }
 
@@ -1078,7 +1114,7 @@ Scope {
         onExited: (code, status) => {
             if (code !== 0)
                 Quickshell.execDetached(["notify-send", "-t", "2500", "-a", "Clipboard", "Copy failed", "cliphist decode / wl-copy exit " + code]);
-            clipRoot.postActivateTimer.restart();
+            postActivateTimer.restart();
         }
     }
 
@@ -1087,7 +1123,7 @@ Scope {
         running: false
         onExited: (code, status) => {
             if (code === 0 && clipRoot.visible)
-                clipRoot.postActivateTimer.restart();
+                postActivateTimer.restart();
         }
     }
 
