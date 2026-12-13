@@ -35,9 +35,16 @@ Scope {
 
     readonly property string scriptPath: Quickshell.shellPath("modules/redroid/redroid.sh")
     // ── Config: Redroid versions ───────────────────────────────────────
-    // redroid.sh picks the image for each version, so patched images (e.g.
-    // redroid15-patched:v1) are used automatically when they exist.
+    // redroid.sh owns image selection per version (see image_for there): Android
+    // 15 and 16 always boot muhammad95959/redroid:{15,16}.0.0-gralloc, the
+    // republished images with the gralloc SIGFPE fix (16 also carries the
+    // ashmem/memfd fix needed on mainline kernels), and pull them on demand.
+    // Version labels are zero-padded so the mono-font list stays aligned.
     readonly property var versionConfigs: [
+        {
+            version: 16,
+            name: "Android 16.0"
+        },
         {
             version: 15,
             name: "Android 15.0"
@@ -73,15 +80,6 @@ Scope {
     // list` is merged in, so AVDs created later show up without editing this.
     readonly property var avdConfigs: [
         {
-            id: "Android_16.0",
-            name: "Android 16.0",
-            api: "android-36.1",
-            width: 1080,
-            height: 2400,
-            density: 420,
-            resizable: true
-        },
-        {
             id: "Android_07.0",
             name: "Android 07.0",
             api: "android-24",
@@ -106,6 +104,7 @@ Scope {
 
     property var versionStates: ({})
     property var versionSizes: ({})
+    property var versionPorts: ({})
     property var emuStates: []
 
     function mergeEmulator(base, live) {
@@ -227,105 +226,100 @@ Scope {
     }
     readonly property var pendingPresets: pendingEmulator ? (pendingEmulator.presets || []) : []
 
-    readonly property var deviceActions: {
-        if (pendingWaydroid)
-            return waydroidActions;
-        if (pendingEmu)
-            return emulatorActions;
+    // Action rows are filtered by state: `when` is "running", "stopped" or
+    // "any"; `needsPresets` hides emulator resize for fixed-size AVDs.
+    function pickActions(all, running, resizable) {
+        return all.filter(a => (!a.needsPresets || resizable) && (a.when === "any" || a.when === (running ? "running" : "stopped")));
+    }
+
+    readonly property var redroidActions: {
         const running = (versionStates[String(pendingVersion)] || "stopped") === "running";
-        if (running) {
-            return [
-                {
-                    key: "open",
-                    label: "Open",
-                    icon: "󰖯"
-                },
-                {
-                    key: "resize",
-                    label: "Resize screen…",
-                    icon: "󰍹"
-                },
-                {
-                    key: "screenshot",
-                    label: "Screenshot",
-                    icon: "󰄀"
-                },
-                {
-                    key: "restart",
-                    label: "Restart",
-                    icon: "󰑓"
-                },
-                {
-                    key: "stop",
-                    label: "Stop",
-                    icon: "󰓛"
-                },
-                {
-                    key: "kill",
-                    label: "Force kill",
-                    icon: "󰚌"
-                },
-                {
-                    key: "logs",
-                    label: "Follow logs",
-                    icon: "󰈙"
-                },
-                {
-                    key: "shell",
-                    label: "Shell",
-                    icon: "󰆍"
-                },
-                {
-                    key: "copy",
-                    label: "Copy ADB address",
-                    icon: "󰅇"
-                },
-                {
-                    key: "doctor",
-                    label: "Diagnostics report",
-                    icon: "󰒓"
-                },
-                {
-                    key: "clear",
-                    label: "Clear data (danger)",
-                    icon: "󰃢"
-                }
-            ];
-        }
-        const sz = sizeFor(pendingVersion);
-        return [
+        return pickActions([
             {
                 key: "start",
                 label: "Start & open",
-                subtitle: sizeLabel(sz),
-                icon: "󰐥"
+                subtitle: sizeLabel(sizeFor(pendingVersion)),
+                icon: "󰐥",
+                when: "stopped"
             },
             {
                 key: "start-size",
                 label: "Start with size…",
-                icon: "󰍹"
+                icon: "󰍹",
+                when: "stopped"
+            },
+            {
+                key: "open",
+                label: "Open",
+                icon: "󰖯",
+                when: "running"
+            },
+            {
+                key: "resize",
+                label: "Resize screen…",
+                icon: "󰍹",
+                when: "running"
+            },
+            {
+                key: "screenshot",
+                label: "Screenshot",
+                icon: "󰄀",
+                when: "running"
+            },
+            {
+                key: "restart",
+                label: "Restart",
+                icon: "󰑓",
+                when: "running"
+            },
+            {
+                key: "stop",
+                label: "Stop",
+                icon: "󰓛",
+                when: "running"
+            },
+            {
+                key: "kill",
+                label: "Force kill",
+                icon: "󰚌",
+                when: "running"
             },
             {
                 key: "logs",
                 label: "Follow logs",
-                icon: "󰈙"
+                icon: "󰈙",
+                when: "any"
+            },
+            {
+                key: "shell",
+                label: "Shell",
+                icon: "󰆍",
+                when: "running"
+            },
+            {
+                key: "copy",
+                label: "Copy ADB address",
+                icon: "󰅇",
+                when: "running"
             },
             {
                 key: "doctor",
                 label: "Diagnostics report",
-                icon: "󰒓"
+                icon: "󰒓",
+                when: "any"
             },
             {
                 key: "clear",
                 label: "Clear data (danger)",
-                icon: "󰃢"
+                icon: "󰃢",
+                when: "any"
             }
-        ];
+        ], running, true);
     }
 
     readonly property var waydroidActions: {
         const running = (versionStates["waydroid"] || "stopped") === "running";
-        const all = [
+        return pickActions([
             {
                 key: "start",
                 label: "Start & open",
@@ -380,13 +374,13 @@ Scope {
                 icon: "󰒓",
                 when: "any"
             }
-        ];
-        return all.filter(a => a.when === "any" || a.when === (running ? "running" : "stopped"));
+        ], running, true);
     }
 
     readonly property var emulatorActions: {
         const running = pendingEmulator ? pendingEmulator.state === "running" : false;
-        const all = [
+        const resizable = !!(pendingEmulator && pendingEmulator.resizable);
+        return pickActions([
             {
                 key: "start",
                 label: "Start & open",
@@ -461,9 +455,10 @@ Scope {
                 icon: "󰒓",
                 when: "any"
             }
-        ];
-        return all.filter(a => (!a.needsPresets || (pendingEmulator && pendingEmulator.resizable)) && (a.when === "any" || a.when === (running ? "running" : "stopped")));
+        ], running, resizable);
     }
+
+    readonly property var deviceActions: pendingWaydroid ? waydroidActions : (pendingEmu ? emulatorActions : redroidActions)
 
     readonly property var confirmOptions: [
         {
@@ -491,6 +486,11 @@ Scope {
 
     function sizeFor(v) {
         return parseSizeStr(versionSizes[String(v)]) || defaultSize;
+    }
+
+    // redroid.sh reports each version's port, so the formula lives in one place.
+    function portFor(v) {
+        return versionPorts[String(v)] || (5500 + v);
     }
 
     function sizeLabel(s) {
@@ -528,10 +528,10 @@ Scope {
                 });
             for (let i = 0; i < versions.length; i++) {
                 const v = versions[i];
-                const state = versionStates[v] || "stopped";
+                const state = versionStates[String(v)] || "stopped";
                 const title = nameFor(v);
                 const saved = versionSizes[String(v)];
-                const subtitle = "redroid" + v + " • " + (saved || "localhost:" + (5500 + v));
+                const subtitle = "redroid" + v + " • " + (saved || "localhost:" + portFor(v));
                 if (!Nav.matches(q, title + " " + subtitle + " " + state))
                     continue;
                 out.push({
@@ -665,14 +665,13 @@ Scope {
     // 10 rows per page; the panel keeps a 4:5 aspect.
     readonly property int rowsVisible: 10
     readonly property real aspect: 4 / 5
-    readonly property int listMaxHeight: rowsVisible * rowH + (rowsVisible - 1) * rowGap
     // Every stage uses the same viewport so the panel never changes size.
-    readonly property int listHeight: listMaxHeight
+    readonly property int listHeight: rowsVisible * rowH + (rowsVisible - 1) * rowGap
 
     readonly property int runningCount: {
         let n = 0;
         for (let i = 0; i < versions.length; i++)
-            if ((versionStates[versions[i]] || "stopped") === "running")
+            if ((versionStates[String(versions[i])] || "stopped") === "running")
                 n++;
         for (let i = 0; i < emulators.length; i++)
             if (emulators[i].state === "running")
@@ -718,7 +717,7 @@ Scope {
                 return (versionStates["waydroid"] || "stopped") === "running" ? "running • container session" : "stopped • container session";
             if (pendingEmu)
                 return (pendingEmulator && pendingEmulator.state === "running" ? "running • " + (pendingEmulator.serial || "AVD") + (pendingEmulator.resizable ? " • resizable" : "") : "stopped • " + (pendingEmulator ? (pendingEmulator.api || "AVD") : "AVD") + (pendingEmulator && pendingEmulator.resizable ? " • resizable" : ""));
-            return "localhost:" + (5500 + pendingVersion) + " • " + (versionStates[String(pendingVersion)] || "stopped");
+            return "localhost:" + portFor(pendingVersion) + " • " + (versionStates[String(pendingVersion)] || "stopped");
         }
         if (stage === "confirm")
             return "this deletes the container and its data volume";
@@ -767,20 +766,25 @@ Scope {
             waitForEnd: true
             onStreamFinished: {
                 const lines = String(text || "").split("\n");
-                let map = {};
+                let states = {};
                 let sizes = {};
+                let ports = {};
                 for (let i = 0; i < lines.length; i++) {
-                    const parts = lines[i].trim().split(/\s+/);
-                    if (parts.length >= 2) {
-                        map[parts[0]] = parts[1];
-                        if (parts.length >= 3)
-                            sizes[parts[0]] = parts[2];
-                    }
+                    const p = lines[i].split("\t");
+                    if (p.length < 2 || p[0] === "")
+                        continue;
+                    states[p[0]] = p[1];
+                    if (p[2])
+                        sizes[p[0]] = p[2];
+                    if (p[3])
+                        ports[p[0]] = parseInt(p[3]);
                 }
-                if (!sameJson(map, root.versionStates))
-                    root.versionStates = map;
+                if (!sameJson(states, root.versionStates))
+                    root.versionStates = states;
                 if (!sameJson(sizes, root.versionSizes))
                     root.versionSizes = sizes;
+                if (!sameJson(ports, root.versionPorts))
+                    root.versionPorts = ports;
             }
         }
     }
@@ -1290,10 +1294,6 @@ Scope {
             root.openVersion(version);
             return "ok";
         }
-        function openRunning(version: string): string {
-            root.openVersion(version);
-            return "ok";
-        }
         function start(version: string, width: string, height: string, density: string): string {
             root.runV("start", parseInt(version), {
                 width: parseInt(width),
@@ -1304,10 +1304,6 @@ Scope {
         }
         function stop(version: string): string {
             root.runV("stop", parseInt(version));
-            return "ok";
-        }
-        function fixWaydroid(): string {
-            root.runWaydroid("start");
             return "ok";
         }
         function waydroid(action: string): string {
@@ -1321,13 +1317,6 @@ Scope {
         function doctor(): string {
             Quickshell.execDetached(["bash", root.scriptPath, "doctor"]);
             return "ok";
-        }
-        function dismiss(version: string): string {
-            Quickshell.execDetached(["qs", "ipc", "call", "notifications", "dismissApp", "Redroid " + version]);
-            return "ok";
-        }
-        function status(): string {
-            return JSON.stringify(root.versionStates);
         }
     }
 

@@ -24,6 +24,7 @@ Scope {
 
     readonly property string nerdFont: Theme.nerdFont
     readonly property string monoFont: Theme.monoFont
+    readonly property string redroidScriptPath: Quickshell.shellPath("modules/redroid/redroid.sh")
 
     // ── Shared metrics ─────────────────────────────────────────────────
     // Collected once in the scope; every bar binds to the same values.
@@ -379,54 +380,38 @@ Scope {
     }
 
     // ── Redroid ────────────────────────────────────────────────────────
+    // State comes from redroid.sh (docker), so the icon shows a running
+    // container even on a new version and ignores stray port listeners.
+    Process {
+        id: redroidProc
+        command: ["bash", barScope.redroidScriptPath, "status"]
+        stdout: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: {
+                const out = [];
+                const lines = String(text || "").split("\n");
+                for (let i = 0; i < lines.length; i++) {
+                    const p = lines[i].split("\t");
+                    if (p.length < 4 || p[1] !== "running" || isNaN(parseInt(p[0])))
+                        continue;
+                    out.push({
+                        version: parseInt(p[0]),
+                        port: parseInt(p[3])
+                    });
+                }
+                out.sort((a, b) => a.version - b.version);
+                if (JSON.stringify(out) !== JSON.stringify(barScope.activeRedroids))
+                    barScope.activeRedroids = out;
+            }
+        }
+    }
     Timer {
         interval: barScope.redroidIntervalMs
         repeat: true
         running: true
         triggeredOnStart: true
-        onTriggered: {
-            redroidTcp4.reload();
-            redroidTcp6.reload();
-        }
-    }
-    FileView {
-        id: redroidTcp4
-        path: "/proc/net/tcp"
-        onLoaded: barScope.updateRedroids()
-    }
-    FileView {
-        id: redroidTcp6
-        path: "/proc/net/tcp6"
-        printErrors: false
-        onLoaded: barScope.updateRedroids()
-    }
-    function redroidPorts(text, ports) {
-        const lines = String(text || "").split("\n");
-        for (let i = 1; i < lines.length; i++) {
-            const parts = lines[i].trim().split(/\s+/);
-            if (parts.length < 4 || parts[3] !== "0A")
-                continue;
-            const colon = parts[1].lastIndexOf(":");
-            if (colon < 0)
-                continue;
-            const port = parseInt(parts[1].slice(colon + 1), 16);
-            if (port >= 5512 && port <= 5515)
-                ports[port - 5500] = true;
-        }
-    }
-    function updateRedroids() {
-        const ports = ({});
-        barScope.redroidPorts(redroidTcp4.text(), ports);
-        barScope.redroidPorts(redroidTcp6.text(), ports);
-        const out = [];
-        for (let v = 12; v <= 15; v++)
-            if (ports[v])
-                out.push({
-                    version: v,
-                    port: 5500 + v
-                });
-        if (JSON.stringify(out) !== JSON.stringify(barScope.activeRedroids))
-            barScope.activeRedroids = out;
+        onTriggered: if (!redroidProc.running)
+            redroidProc.running = true
     }
 
     PwObjectTracker {

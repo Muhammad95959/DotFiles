@@ -4,7 +4,7 @@ set -u
 
 export PATH="$HOME/.android/Sdk/cmdline-tools/latest/bin:$HOME/.android/bin:$HOME/.local/bin:$HOME/.android/Sdk/platform-tools:$HOME/Android/Sdk/platform-tools:/usr/local/bin:/usr/bin:/bin:$PATH"
 
-VERSIONS=(15 14 13 12 10 9 8)
+VERSIONS=(16 15 14 13 12 10 9 8)
 NAME_PREFIX="redroid"
 BASE_PORT=5500
 STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/quickshell/redroid"
@@ -32,33 +32,60 @@ notify() {
 name_for() { printf '%s%s' "$NAME_PREFIX" "$1"; }
 port_for() { printf '%s' "$((BASE_PORT + $1))"; }
 
+# Docker actions run as the user when possible and retry through sudo; failures
+# land in the log with their last output, so a pull/run error is diagnosable.
 docker_cmd() {
-  if docker "$@" >/dev/null 2>&1; then
+  local out rc
+  out="$(docker "$@" 2>&1)" && return 0
+  out="$(sudo docker "$@" 2>&1)" && return 0
+  rc=$?
+  {
+    printf '%s docker %s failed (rc=%s)\n' "$(date '+%F %T')" "$*" "$rc"
+    printf '%s\n' "$out" | tail -n 20
+  } >>"$LOG_FILE" 2>/dev/null || true
+  return "$rc"
+}
+
+# Read-only docker queries: plain first, sudo as the fallback. The failed
+# attempt's stdout is discarded (docker can emit a blank line even on error).
+docker_out() {
+  local out
+  out="$(docker "$@" 2>/dev/null)" || out="$(sudo docker "$@" 2>/dev/null)"
+  printf '%s' "$out"
+  return 0
+}
+
+is_running() { docker_out ps --format '{{.Names}}' | grep -qx "$1"; }
+container_exists() { docker_out ps -a --format '{{.Names}}' | grep -qx "$1"; }
+have_image() { docker_out images --format '{{.Repository}}:{{.Tag}}' | grep -qx "$1"; }
+
+# A container can squat on our name: started by hand, or left over from an older
+# config. These read what it actually is, so cmd_start only reuses a container
+# that matches the port and image it is about to use.
+container_image() {
+  docker_out inspect --format '{{.Config.Image}}' "$1"
+}
+
+container_port() {
+  docker_out inspect --format '{{range $p, $c := .HostConfig.PortBindings}}{{range $c}}{{.HostPort}}{{end}}{{end}}' "$1"
+}
+
+# Image per Android version. Patched republishes live here: 15 and 16 are
+# muhammad95959/redroid:{15,16}.0.0-gralloc, which carry the gralloc.gbm SIGFPE
+# fix (github.com/Muhammad95959/redroid-gralloc-fix, remote-android/redroid-doc#930);
+# 16 additionally fixes the ashmem/memfd gate so it boots on mainline kernels.
+# Missing images are pulled on demand by cmd_start, never swapped for a stock tag.
+image_for() {
+  if [ -n "${REDROID_IMAGE:-}" ]; then
+    printf '%s' "$REDROID_IMAGE"
     return 0
   fi
-  sudo docker "$@"
-}
-
-is_running() {
-  local name="$1"
-  docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$name" && return 0
-  sudo docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$name" && return 0
-  return 1
-}
-
-container_exists() {
-  local name="$1"
-  docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$name" && return 0
-  sudo docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$name" && return 0
-  return 1
-}
-
-# `docker_cmd` throws stdout away, so image lookups need their own check.
-have_image() {
-  local img="$1"
-  docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -qx "$img" && return 0
-  sudo docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -qx "$img" && return 0
-  return 1
+  case "$1" in
+    16) printf '%s' 'muhammad95959/redroid:16.0.0-gralloc' ;;
+    15) printf '%s' 'muhammad95959/redroid:15.0.0-gralloc' ;;
+    8)  printf '%s' 'redroid/redroid:8.1.0-latest' ;;
+    *)  printf '%s' "redroid/redroid:$1.0.0-latest" ;;
+  esac
 }
 
 ensure_docker() {
@@ -75,7 +102,7 @@ ensure_docker() {
 # ("operation not permitted"), so every later `docker run` fails.
 reset_fsverity() {
   [ "$(cat /proc/sys/fs/verity/require_signatures 2>/dev/null)" = "1" ] || return 0
-  sudo -n sysctl -q -w fs.verity.require_signatures=0 >/dev/null 2>&1 || true
+  sudo sysctl -q -w fs.verity.require_signatures=0 >/dev/null 2>&1 || true
 }
 
 save_size() {
@@ -91,10 +118,13 @@ load_size() {
   printf '%s' "${s// /@}"
 }
 
+booted() {
+  [ "$(timeout 5 adb -s "$1" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]
+}
+
 wait_boot() {
   local port="$1" name="$2" tries=0
-  until timeout 5 adb connect "localhost:$port" >/dev/null 2>&1 &&
-    [ "$(timeout 5 adb -s "localhost:$port" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; do
+  until timeout 5 adb connect "localhost:$port" >/dev/null 2>&1 && booted "localhost:$port"; do
     reset_fsverity
     is_running "$name" || return 1
     tries=$((tries + 1))
@@ -147,18 +177,29 @@ copy_addr() {
   notify -t 2000 "$app" "Copied $text"
 }
 
+# True when redroid<v> is up; otherwise toasts "Not running" for the caller.
+require_running() {
+  local v="$1"
+  APP_NAME="Redroid $v"
+  is_running "$(name_for "$v")" && return 0
+  notify -t 3000 "Redroid $v" "Not running"
+  return 1
+}
+
 # ── Waydroid ─────────────────────────────────────────────────────────
 # Waydroid's session start can die while building its nftables ruleset
 # (`waydroid-net.sh start` → "Could not process rule: No such file or
-# directory"), which is what happens right after Docker — started for Redroid —
-# rewrites the host nftables state. These helpers reset that state, make sure
-# binderfs is back, and retry, so Waydroid works again after Redroid was used.
+# directory"): Redroid's Android init empties the host-global kernel.modprobe,
+# so nft expression modules stop autoloading, and Docker rewrites the host
+# nftables state (FORWARD policy drop) as soon as it is started for Redroid.
+# These helpers undo both, make sure binderfs is back, and retry, so Waydroid
+# works again after Redroid was used.
 
 have_waydroid() { command -v waydroid >/dev/null 2>&1; }
 
 waydroid_session_running() {
   have_waydroid || return 1
-  waydroid status 2>/dev/null | grep -q 'Session:.*RUNNING'
+  timeout 5 waydroid status 2>/dev/null | grep -q 'Session:.*RUNNING'
 }
 
 waydroid_container_active() {
@@ -169,6 +210,45 @@ ensure_binderfs() {
   mountpoint -q /dev/binderfs 2>/dev/null && return 0
   sudo mkdir -p /dev/binderfs >/dev/null 2>&1 || true
   sudo mount -t binder binder /dev/binderfs >/dev/null 2>&1 || true
+}
+
+# Redroid's Android init runs `write /proc/sys/kernel/modprobe ""` (init.rc) and
+# a privileged container writes that host-global sysctl, leaving the host kernel
+# unable to autoload anything. Module-backed nft expressions (nft_masq, nft_ct,
+# …) then fail with "Could not process rule: No such file or directory", which is
+# what kills waydroid-net.sh start. Put a real modprobe path back.
+restore_modprobe() {
+  local cur bin
+  cur="$(cat /proc/sys/kernel/modprobe 2>/dev/null)"
+  [ -n "$cur" ] && [ -x "$cur" ] && return 0
+  bin="$(command -v modprobe 2>/dev/null)"
+  [ -n "$bin" ] || bin=/usr/bin/kmod
+  [ -x "$bin" ] || return 0
+  sudo sysctl -q -w "kernel.modprobe=$bin" >/dev/null 2>&1 || return 0
+  log "modprobe: restored kernel.modprobe=$bin (was '${cur}')"
+}
+
+# The autoload may already have failed before the sysctl was restored, so load
+# what Waydroid's ruleset needs explicitly. Idempotent.
+ensure_nft_modules() {
+  local m
+  for m in nft_masq nft_nat nft_ct nft_chain_nat; do
+    grep -q "^$m " /proc/modules 2>/dev/null && continue
+    sudo modprobe "$m" >/dev/null 2>&1 || true
+  done
+}
+
+# Docker sets the host FORWARD policy to DROP, and its filter chain sits in the
+# same hook slot as Waydroid's own nft accept chain, so Waydroid keeps its
+# gateway but loses everything routed (no internet, no DNS). DOCKER-USER is
+# Docker's documented extension point and survives its chain rebuilds.
+ensure_waydroid_forward() {
+  have_waydroid || return 0
+  local dir
+  for dir in -i -o; do
+    sudo iptables -C DOCKER-USER "$dir" waydroid0 -j ACCEPT >/dev/null 2>&1 && continue
+    sudo iptables -I DOCKER-USER "$dir" waydroid0 -j ACCEPT >/dev/null 2>&1 || true
+  done
 }
 
 # The container service only creates the anbox-* binder nodes when a session
@@ -186,6 +266,9 @@ ensure_waydroid_container() {
 }
 
 reset_waydroid_net() {
+  restore_modprobe
+  ensure_nft_modules
+  ensure_waydroid_forward
   if [ -x "$WAYDROID_NET_SCRIPT" ]; then
     sudo "$WAYDROID_NET_SCRIPT" stop force >/dev/null 2>&1 || true
   fi
@@ -208,6 +291,7 @@ open_waydroid_ui() {
 # no Waydroid session owns it.
 release_waydroid() {
   have_waydroid || return 0
+  restore_modprobe
   waydroid_session_running && return 0
   pgrep -f 'lxc-start -P /var/lib/waydroid' >/dev/null 2>&1 && return 0
   reset_waydroid_net
@@ -296,10 +380,14 @@ waydroid_stop() {
   [ "$quiet" = "quiet" ] || notify -t 2000 "Waydroid" "Session stopped"
 }
 
+waydroid_ip() {
+  waydroid status 2>/dev/null | awk -F'\t' '/IP address/ {print $2}'
+}
+
 waydroid_copy() {
   APP_NAME="Waydroid"
   local ip
-  ip="$(waydroid status 2>/dev/null | awk -F'\t' '/IP address/ {print $2}')"
+  ip="$(waydroid_ip)"
   if [ -z "$ip" ]; then
     notify -t 3000 "Waydroid" "Session not running"
     return 1
@@ -332,7 +420,7 @@ waydroid_screenshot() {
     notify -t 3000 "Waydroid" "Session not running"
     return 1
   fi
-  ip="$(waydroid status 2>/dev/null | awk -F'\t' '/IP address/ {print $2}')"
+  ip="$(waydroid_ip)"
   if [ -z "$ip" ]; then
     notify -u critical "Waydroid" "No session IP"
     return 1
@@ -463,7 +551,7 @@ emu_start() {
   fi
 
   notify -t 300000 "$APP_NAME" "Booting…"
-  local args=(emulator start) pid i
+  local args=(emulator start) pid
   [ "$cold" = "cold" ] && args+=(--cold)
   args+=("$avd")
   log "emu $avd: android ${args[*]}"
@@ -480,7 +568,7 @@ emu_start() {
   fi
 
   for i in $(seq 1 60); do
-    if [ "$(timeout 5 adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+    if booted "$serial"; then
       log "emu $avd: ready as $serial"
       notify -t 3000 "$APP_NAME" "Ready ($serial)"
       return 0
@@ -644,7 +732,7 @@ cmd_emu() {
 }
 
 cmd_doctor() {
-  APP_NAME="Redroid"
+  APP_NAME="${APP_NAME:-Redroid}"
   local out
   out="$STATE_DIR/doctor-$(date +%Y%m%d-%H%M%S).txt"
   {
@@ -660,6 +748,10 @@ cmd_doctor() {
     echo
     echo "-- iptables FORWARD --"
     sudo iptables -L FORWARD -n 2>&1 | head -12
+    echo
+    echo "-- module autoload --"
+    echo "kernel.modprobe = $(cat /proc/sys/kernel/modprobe 2>/dev/null)"
+    lsmod 2>/dev/null | grep -E '^nft_(masq|nat|ct|chain_nat) ' || echo "(nft expression modules not loaded)"
     echo
     echo "-- binder --"
     lsmod 2>/dev/null | grep -E 'binder|ashmem' || echo "(no binder module — built into the kernel)"
@@ -692,17 +784,8 @@ cmd_doctor() {
 
 cmd_start() {
   local v="$1" w="$2" h="$3" d="$4"
-  local image="${REDROID_IMAGE:-}"
-  if [ -z "$image" ]; then
-    if [ "$v" = "15" ] && have_image 'redroid15-patched:v1'; then
-      image="redroid15-patched:v1"
-    elif [ "$v" = "8" ]; then
-      image="redroid/redroid:8.1.0-latest"
-    else
-      image="redroid/redroid:${v}.0.0-latest"
-    fi
-  fi
-  local name port
+  local image name port
+  image="$(image_for "$v")"
   name="$(name_for "$v")"
   port="$(port_for "$v")"
 
@@ -712,25 +795,54 @@ cmd_start() {
   if ! ensure_docker; then
     notify -u critical "Redroid $v" "Failed to start Docker"
     log "start $v: docker failed"
-    exit 1
+    return 1
   fi
   reset_fsverity
+  # Docker (just started by ensure_docker) sets the FORWARD policy to drop and
+  # would cut an already-running Waydroid session off the network.
+  ensure_waydroid_forward
 
-  if is_running "$name"; then
-    notify -t 300000 "Redroid $v" "Applying ${w}x${h} @ ${d} dpi…"
-    apply_size "$port" "$w" "$h" "$d"
-  else
+  # Reuse an existing container only if it is on our port and from the image we
+  # want now; otherwise recreate it. The named data volume survives, so nothing
+  # is lost - this is what stops a hand-started container from hijacking a slot
+  # (which looks like "boots but there is no adb/scrcpy on the module's port").
+  if container_exists "$name"; then
+    local cur_port cur_image
+    cur_port="$(container_port "$name")"
+    cur_image="$(container_image "$name")"
+    if [ "$cur_port" != "$port" ] || [ "$cur_image" != "$image" ]; then
+      notify -t 300000 "Redroid $v" "Recreating $name (was ${cur_image:-?} on ${cur_port:-no port} → $image on $port)…"
+      log "start $v: recreating $name (port=${cur_port:-none} image=${cur_image:-none})"
+      docker_cmd rm -f "$name" || true
+      if container_exists "$name"; then
+        notify -u critical "Redroid $v" "Could not remove container $name"
+        log "start $v: could not remove $name"
+        return 1
+      fi
+    fi
+  fi
+
+  if ! is_running "$name"; then
     if container_exists "$name"; then
       notify -t 300000 "Redroid $v" "Starting existing container ${w}x${h} @ ${d} dpi…"
       log "start $v: docker start $name on $port (${w}x${h}@${d})"
-      docker_cmd start "$name" >/dev/null 2>&1 || {
+      docker_cmd start "$name" || {
         notify -u critical "Redroid $v" "Failed to start container (see log)"
         log "start $v: docker start failed"
-        exit 1
+        return 1
       }
     else
       notify -t 300000 "Redroid $v" "Booting ${w}x${h} @ ${d} dpi…"
-      log "start $v: docker run $name on $port (${w}x${h}@${d})"
+      log "start $v: docker run $name on $port (${w}x${h}@${d}) image=$image"
+      if ! have_image "$image"; then
+        notify -t 300000 "Redroid $v" "Pulling $image…"
+        log "start $v: pulling $image"
+        docker_cmd pull "$image" || {
+          notify -u critical "Redroid $v" "Failed to pull $image (see log)"
+          log "start $v: pull failed"
+          return 1
+        }
+      fi
       docker_cmd run -d --rm --privileged --name "$name" \
         -v "${name}-data:/data" \
         -p "$port:5555" \
@@ -741,10 +853,10 @@ cmd_start() {
         androidboot.use_memfd=1 \
         androidboot.redroid_width="$w" \
         androidboot.redroid_height="$h" \
-        androidboot.redroid_dpi="$d" >/dev/null 2>&1 || {
+        androidboot.redroid_dpi="$d" || {
         notify -u critical "Redroid $v" "Failed to start container (see log)"
         log "start $v: docker run failed"
-        exit 1
+        return 1
       }
     fi
 
@@ -756,12 +868,17 @@ cmd_start() {
         notify -t 3000 "Redroid $v" "Stopped"
         log "start $v: aborted by user"
       fi
-      exit 1
+      return 1
     fi
   fi
 
+  # Android's init empties kernel.modprobe at boot (see restore_modprobe); do it
+  # after wait_boot so the host keeps module autoloading for Waydroid.
+  restore_modprobe
+
   # Disable the emulator Bluetooth app: on redroid 15 it crash-loops SystemUI
   # (BLUETOOTH_CONNECT SecurityException), which breaks the whole layer tree.
+  # 16 has the same app but does not need this (verified on boot).
   if [ "$v" = "15" ]; then
     adb connect "localhost:$port" >/dev/null 2>&1 || true
     adb -s "localhost:$port" shell 'pm disable-user --user 0 com.android.bluetooth' >/dev/null 2>&1 || true
@@ -775,16 +892,10 @@ cmd_start() {
 }
 
 cmd_open() {
-  local v="$1" name port
-  name="$(name_for "$v")"
+  local v="$1" port
+  require_running "$v" || return 1
   port="$(port_for "$v")"
-  APP_NAME="Redroid $v"
   notify -t 300000 "$APP_NAME" "Opening…"
-
-  if ! is_running "$name"; then
-    notify -t 3000 "Redroid $v" "Not running"
-    return 1
-  fi
   open_scrcpy "$v" "$port"
   notify -t 2000 "Redroid $v" "Open on localhost:$port"
 }
@@ -808,14 +919,9 @@ cmd_resize() {
 }
 
 cmd_size_reset() {
-  local v="$1" name port
-  APP_NAME="Redroid $v"
-  name="$(name_for "$v")"
+  local v="$1" port
+  require_running "$v" || return 1
   port="$(port_for "$v")"
-  if ! is_running "$name"; then
-    notify -t 3000 "Redroid $v" "Not running"
-    return 1
-  fi
   adb connect "localhost:$port" >/dev/null 2>&1 || true
   adb -s "localhost:$port" shell "wm size reset; wm density reset" >/dev/null 2>&1 || true
   rm -f "$STATE_DIR/last-size-$v"
@@ -832,7 +938,7 @@ cmd_stop() {
     return 0
   fi
   [ "$quiet" = "quiet" ] || notify -t 300000 "Redroid $v" "Stopping…"
-  docker_cmd stop "$name" >/dev/null 2>&1 || true
+  docker_cmd stop "$name" || true
   release_waydroid
   [ "$quiet" = "quiet" ] || notify -t 2000 "Redroid $v" "Stopped"
 }
@@ -870,20 +976,21 @@ cmd_logs() {
 
 cmd_shell() {
   local v="$1" port
+  require_running "$v" || return 1
   port="$(port_for "$v")"
   spawn_term "redroid$v shell" "adb -s 'localhost:$port' shell"
 }
 
 cmd_screenshot() {
   local v="$1" port
-  APP_NAME="Redroid $v"
+  require_running "$v" || return 1
   port="$(port_for "$v")"
   capture_screenshot "localhost:$port" "redroid$v" "Redroid $v"
 }
 
 cmd_copy() {
   local v="$1" port
-  APP_NAME="Redroid $v"
+  require_running "$v" || return 1
   port="$(port_for "$v")"
   copy_addr "localhost:$port" "Redroid $v"
 }
@@ -893,7 +1000,7 @@ cmd_kill() {
   APP_NAME="Redroid $v"
   qs ipc call notifications dismissApp "$APP_NAME" >/dev/null 2>&1 || true
   name="$(name_for "$v")"
-  docker_cmd kill "$name" >/dev/null 2>&1 || true
+  docker_cmd kill "$name" || true
   release_waydroid
   notify -t 2000 "Redroid $v" "Killed"
 }
@@ -903,35 +1010,29 @@ cmd_clear() {
   APP_NAME="Redroid $v"
   name="$(name_for "$v")"
   cmd_stop "$v" quiet
-  docker_cmd rm -f "$name" >/dev/null 2>&1 || true
-  docker_cmd volume rm "${name}-data" >/dev/null 2>&1 || true
-  release_waydroid
+  docker_cmd rm -f "$name" || true
+  docker_cmd volume rm "${name}-data" || true
   rm -f "$STATE_DIR/last-size-$v"
   notify -t 3000 "Redroid $v" "Container and data removed"
 }
 
 cmd_status() {
-  local v port ports size state list=()
+  local v name port size state names list=()
   # Callers may pass their own version list; fall back to the built-in one.
   for v in "$@"; do [[ "$v" =~ ^[0-9]+$ ]] && list+=("$v"); done
   ((${#list[@]})) || list=("${VERSIONS[@]}")
-  ports="$(ss -ltn 2>/dev/null | awk 'NR > 1 { n = split($4, a, ":"); print a[n] }')"
+  # One docker call for every version; a port listener alone proves nothing.
+  names="$(docker_out ps --format '{{.Names}}')"
   for v in "${list[@]}"; do
+    name="$(name_for "$v")"
     port="$(port_for "$v")"
-    if printf '%s\n' "$ports" | grep -qx "$port"; then state=running; else state=stopped; fi
+    if printf '%s\n' "$names" | grep -qx "$name"; then state=running; else state=stopped; fi
     size="$(load_size "$v")"
-    if [ -n "$size" ]; then
-      printf '%s %s %s\n' "$v" "$state" "$size"
-    else
-      printf '%s %s\n' "$v" "$state"
-    fi
+    printf '%s\t%s\t%s\t%s\n' "$v" "$state" "$size" "$port"
   done
   if have_waydroid; then
-    if pgrep -f 'waydroid session start' >/dev/null 2>&1; then
-      printf 'waydroid running\n'
-    else
-      printf 'waydroid stopped\n'
-    fi
+    if waydroid_session_running; then state=running; else state=stopped; fi
+    printf 'waydroid\t%s\n' "$state"
   fi
 }
 
@@ -952,7 +1053,7 @@ commands:
   copy <v>                copy localhost:<port>
   kill <v>                docker kill
   clear <v>               remove container and data volume
-  status [v…]             print running/stopped per version
+  status [v…]             print tab-separated version, state, size, port per version
   waydroid [action]       Waydroid control: start|open|stop|restart|logs|shell|copy|screenshot|doctor
   emulators               list AVDs (tab-separated: id, name, api, state, serial, width, height, density, presets)
   emu <action> <avd>      AVD control: start|cold|open|stop|restart|kill|resize <idx>|presets|logs|shell|screenshot|copy|doctor
@@ -964,24 +1065,19 @@ main() {
   local cmd="${1:-}"
   [ $# -gt 0 ] && shift
   case "$cmd" in
-    start)
-      [ $# -ge 4 ] || { usage; exit 1; }
-      cmd_start "$1" "$2" "$3" "$4"
+    start|resize)
+      [ $# -ge 4 ] || { usage >&2; exit 2; }
+      "cmd_$cmd" "$1" "$2" "$3" "$4"
       ;;
-    resize)
-      [ $# -ge 4 ] || { usage; exit 1; }
-      cmd_resize "$1" "$2" "$3" "$4"
+    restart)
+      [ $# -ge 1 ] || { usage >&2; exit 2; }
+      cmd_restart "$1" "${2:-}" "${3:-}" "${4:-}"
       ;;
-    open)       [ $# -ge 1 ] && cmd_open "$1" ;;
-    size-reset) [ $# -ge 1 ] && cmd_size_reset "$1" ;;
-    stop)       [ $# -ge 1 ] && cmd_stop "$1" ;;
-    restart)    [ $# -ge 1 ] && cmd_restart "$1" "${2:-}" "${3:-}" "${4:-}" ;;
-    logs)       [ $# -ge 1 ] && cmd_logs "$1" ;;
-    shell)      [ $# -ge 1 ] && cmd_shell "$1" ;;
-    screenshot) [ $# -ge 1 ] && cmd_screenshot "$1" ;;
-    copy)       [ $# -ge 1 ] && cmd_copy "$1" ;;
-    kill)       [ $# -ge 1 ] && cmd_kill "$1" ;;
-    clear)      [ $# -ge 1 ] && cmd_clear "$1" ;;
+    # One-argument commands map straight to their cmd_* function.
+    open|size-reset|stop|logs|shell|screenshot|copy|kill|clear)
+      [ $# -ge 1 ] || { usage >&2; exit 2; }
+      "cmd_${cmd//-/_}" "$1"
+      ;;
     status)     cmd_status "$@" ;;
     waydroid)   cmd_waydroid "${1:-start}" ;;
     emulators)  cmd_emulators ;;

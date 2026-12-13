@@ -16,8 +16,8 @@ Scope {
     // derive from this list.
     readonly property var options: [
         {
-            w: 1800,
-            h: 825,
+            w: 1840,
+            h: 1035,
             hint: "a",
             key: Qt.Key_A
         },
@@ -40,39 +40,27 @@ Scope {
             key: Qt.Key_F
         },
         {
-            w: 840,
-            h: 525,
-            hint: "g",
-            key: Qt.Key_G
-        },
-        {
             w: 800,
             h: 450,
-            hint: "h",
+            hint: "g",
             key: Qt.Key_H
         },
         {
             w: 640,
             h: 360,
-            hint: "j",
+            hint: "h",
             key: Qt.Key_J
         },
         {
             w: 480,
             h: 270,
-            hint: "k",
+            hint: "j",
             key: Qt.Key_K
-        },
-        {
-            w: 432,
-            h: 243,
-            hint: "l",
-            key: Qt.Key_L
         },
         {
             w: 320,
             h: 180,
-            hint: ";",
+            hint: "k",
             key: Qt.Key_Semicolon
         }
     ]
