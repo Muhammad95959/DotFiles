@@ -20,9 +20,20 @@
           "/usr/bin/photocraft-cli",
           "mcp",
           "--automation-read-root",
-          "/home/muhammad/Pictures",
+          "/mnt/Disk_D/Design/Artcraft",
           "--automation-write-root",
-          "/home/muhammad/Pictures"
+          "/mnt/Disk_D/Design/Artcraft"
+        ]
+      },
+      "deckcraft": {
+        "type": "local",
+        "command": [
+          "/usr/bin/deckcraft-cli",
+          "mcp",
+          "--automation-read-root",
+          "/mnt/Disk_D/Design/Artcraft",
+          "--automation-write-root",
+          "/mnt/Disk_D/Design/Artcraft"
         ]
       },
     },
