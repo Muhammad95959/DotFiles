@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Fills the translate app window over the DevTools protocol instead of opening
 # a new one: the source box is cleared, the language pair flipped in place when
-# it is the wrong way round, the text typed in, and the window brought over to
-# the current workspace.
+# it is the wrong way round, and the text typed in.
 #
 # Usage: translate-cdp.sh <text> <source-lang> <target-lang>
+# Set TRANSLATE_BACKGROUND=1 to fill the window without moving or focusing it;
+# a newly launched window is parked in the minimized workspace instead.
 # The window is launched when no translate page is open, or when the port is
 # dead because the browser is not running.
 set -u
@@ -13,6 +14,7 @@ port=9999
 text=${1-}
 sl=${2-}
 tl=${3-}
+background=${TRANSLATE_BACKGROUND:-0}
 
 readonly origin="https://translate.google.com.eg/"
 readonly target="${origin}?hl=ar&tab=rT1&op=translate&sl=$sl&tl=$tl&text=$(jq -rn --arg t "$text" '$t|@uri')"
@@ -55,13 +57,39 @@ bringToFront() {
 	esac
 }
 
+# Park the window in the minimized workspace without following it or focusing it.
+parkInMinimized() {
+	local win= tries=40
+	while [ -z "$win" ] && [ "$tries" -gt 0 ]; do
+		win=$(translateWindow)
+		tries=$((tries - 1))
+		[ -n "$win" ] && break
+		sleep 0.05
+	done
+	[ -n "$win" ] || return 0
+
+	local addr wsname
+	IFS=$'\t' read -r addr wsname <<<"$win"
+	case $wsname in
+	special:minimized) ;;
+	*) hyprctl dispatch "hl.dsp.window.move({ workspace = \"special:minimized\", window = \"address:$addr\", follow = false })" >/dev/null 2>&1 ;;
+	esac
+	# Reconcile hyprminimizer's state and tray icon, including for a window the
+	# window rule already parked. Detached, because it spawns node.
+	command -v hyprminimizer >/dev/null && hyprminimizer cleanup >/dev/null 2>&1 &
+}
+
 launch() {
 	# The profile may be owned by a process without the debugging port (a fresh
 	# login after the browser was reopened by hand); asking for it again is
 	# ignored when it is, and fixes it when it is not.
 	setsid brave-origin --app="$target" --test-type --password-store=basic \
 		--remote-debugging-port="$port" >/dev/null 2>&1 &
-	bringToFront --wait
+	if [ "$background" = 1 ]; then
+		parkInMinimized
+	else
+		bringToFront --wait
+	fi
 }
 
 wsUrl() {
@@ -73,11 +101,22 @@ send() { # send <ws-url> <json-message>
 	printf '%s' "$2" | websocat -n -1 -B 8000 "$1" 2>/dev/null
 }
 
+# A window parked in the minimized workspace is throttled, so the page never
+# renders the translation. Pretending the page is focused and active unthrottles
+# it without touching the real window.
+activate() {
+	send "$1" '{"id": 1, "method": "Emulation.setFocusEmulationEnabled", "params": {"enabled": true}}' >/dev/null
+	send "$1" '{"id": 2, "method": "Emulation.setIdleOverride", "params": {"isUserActive": true, "isScreenUnlocked": true}}' >/dev/null
+	send "$1" '{"id": 3, "method": "Page.setWebLifecycleState", "params": {"state": "active"}}' >/dev/null
+}
+
 ws=$(wsUrl)
 if [ -z "$ws" ] || ! command -v websocat >/dev/null 2>&1; then
 	launch
 	exit 0
 fi
+
+activate "$ws"
 
 cfg=$(jq -cn --arg t "$text" --arg tl "$tl" '{text: $t, tl: $tl}')
 
@@ -125,7 +164,7 @@ out=$(send "$ws" "$(jq -cn --arg e "$js($cfg)" \
 
 case $out in
 *'"value":"filled"'*)
-	bringToFront
+	[ "$background" = 1 ] || bringToFront
 	exit 0
 	;;
 esac
@@ -133,4 +172,4 @@ esac
 # Not fillable: a page mid-load, a pair the swap cannot reach, or a changed UI.
 # Reloading with text= in the url always lands on the right state.
 send "$ws" "$(jq -cn --arg u "$target" '{id: 1, method: "Page.navigate", params: {url: $u}}')" >/dev/null
-bringToFront
+[ "$background" = 1 ] || bringToFront

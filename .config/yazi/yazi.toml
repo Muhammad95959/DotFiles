@@ -94,6 +94,9 @@ file-roller = [
 zathura = [
   { run = 'setsid zathura %s >/dev/null 2>&1 &', block = false, desc = "zathura" },
 ]
+sioyek = [
+  { run = 'setsid sioyek %s >/dev/null 2>&1 &', block = false, desc = "sioyek" },
+]
 pdfcraft = [
   { run = 'setsid pdfcraft %s >/dev/null 2>&1 &', block = false, desc = "pdfcraft" },
 ]
@@ -125,7 +128,7 @@ rules = [
 	# Empty file
 	{ mime = "inode/empty", use = [ "edit", "reveal" ] },
   # PDF
-	{ mime = "application/pdf", use = [ "zathura", "pdfcraft", "pdfarranger", "edit", "reveal" ] },
+	{ mime = "application/pdf", use = [ "zathura", "sioyek", "pdfcraft", "pdfarranger", "edit", "reveal" ] },
   # Font
   { mime = "font/*", use = [ "font-viewer", "edit", "reveal" ] },
   { mime = "application/ms-opentype", use = [ "font-viewer", "edit", "reveal" ] },
