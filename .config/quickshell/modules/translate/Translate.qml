@@ -15,7 +15,7 @@ Scope {
     property string _prevStyle: "Default"
     property string _prevPrompt: ""
 
-    readonly property string translateUrl: "https://translate.google.com.eg/?hl=ar&tab=rT1&op=translate"
+    readonly property string cdpScript: Quickshell.shellDir + "/modules/translate/translate-cdp.sh"
 
     function toggle() {
         active ? close() : open();
@@ -53,9 +53,32 @@ Scope {
         }
         const sl = Match.isArabic(t) ? "ar" : "en";
         const tl = sl === "ar" ? "en" : "ar";
-        const url = root.translateUrl + "&sl=" + sl + "&tl=" + tl + "&text=" + encodeURIComponent(t);
-        Quickshell.execDetached(["brave-origin", "--app=" + url, "--test-type", "--password-store=basic"]);
+        cdp.text = t;
+        cdp.source = sl;
+        cdp.target = tl;
+        if (cdp.running)
+            cdp.queued = true;
+        else
+            cdp.running = true;
         close();
+    }
+
+    // Keeps one window: the script clears and refills the open page over the
+    // DevTools protocol, launches the window when there is nothing to fill, and
+    // pulls it onto the current workspace.
+    Process {
+        id: cdp
+        property string text
+        property string source
+        property string target
+        property bool queued: false
+        command: ["bash", root.cdpScript, cdp.text, cdp.source, cdp.target]
+        onExited: {
+            if (cdp.queued) {
+                cdp.queued = false;
+                cdp.running = true;
+            }
+        }
     }
 
     Connections {

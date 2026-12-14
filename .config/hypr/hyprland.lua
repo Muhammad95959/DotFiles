@@ -46,7 +46,7 @@ hl.on("hyprland.start", function()
   hl.exec_cmd("wl-paste --type image --watch cliphist store")
   hl.exec_cmd("/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1")
   hl.exec_cmd("dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP")
-  hl.exec_cmd("brave-origin --test-type --app=file:///home/muhammad/Projects/new-tab-page/index.html")
+  hl.exec_cmd("brave-origin --test-type --remote-debugging-port=9999 --app=file:///home/muhammad/Projects/new-tab-page/index.html")
   hl.exec_cmd("aria2c -d '/home/muhammad/Downloads' --enable-rpc --rpc-listen-all --rpc-allow-origin-all --rpc-listen-port=6800")
 end)
 
@@ -660,29 +660,6 @@ function Scratchpad()
   hl.dispatch(hl.dsp.window.move({ workspace = SCRATCHPAD_WS, window = w, follow = false }))
 end
 
-function BraveTranslate()
-  local w = hl.get_active_window()
-  if w ~= nil and (w.class == "brave-translate.google.com.eg__-Default" or w.class == "chrome-translate.google.com.eg__-Default") then
-    hl.exec_cmd("hyprminimizer minimize " .. w.address)
-  else
-    local found = false
-    local ws = hl.get_active_workspace()
-    for _, win in ipairs(hl.get_windows()) do
-      if win.class == "brave-translate.google.com.eg__-Default" or win.class == "chrome-translate.google.com.eg__-Default" then
-        found = true
-        hl.dispatch(hl.dsp.window.move({ workspace = ws, window = win, follow = true }))
-        hl.dispatch(hl.dsp.window.alter_zorder({ window = win, mode = "top" }))
-        hl.dispatch(hl.dsp.focus({ window = win }))
-        break
-      end
-    end
-    if not found then
-      hl.exec_cmd("quickshell ipc call translate toggle")
-    end
-    hl.exec_cmd("hyprminimizer cleanup")
-  end
-end
-
 -----------------
 ---- SUBMAPS ----
 -----------------
@@ -832,7 +809,7 @@ hl.bind(mod .. " + o",              hl.dsp.submap("shell"))
 hl.bind(mod .. " + q",              hl.dsp.window.close())
 hl.bind(mod .. " + r",              hl.dsp.exec_cmd("kitty -e sh -c 'f=$(mktemp); yazi --cwd-file=\"$f\"; cd -- \"$(cat \"$f\")\"; rm -f \"$f\"; exec zsh'"))
 hl.bind(mod .. " + s",              Scratchpad)
-hl.bind(mod .. " + t",              BraveTranslate)
+hl.bind(mod .. " + t",              hl.dsp.exec_cmd("quickshell ipc call translate toggle"))
 hl.bind(mod .. " + u",              hl.dsp.submap("layouts"))
 hl.bind(mod .. " + w",              hl.dsp.group.toggle())
 
