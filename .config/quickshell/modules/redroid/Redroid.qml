@@ -106,6 +106,9 @@ Scope {
     property var versionSizes: ({})
     property var versionPorts: ({})
     property var emuStates: []
+    // Assumed present until the first status poll says otherwise, so the
+    // Waydroid row never pops in after the panel is already painted.
+    property bool waydroidInstalled: true
 
     function mergeEmulator(base, live) {
         const s = live || ({});
@@ -226,39 +229,50 @@ Scope {
     }
     readonly property var pendingPresets: pendingEmulator ? (pendingEmulator.presets || []) : []
 
-    // Action rows are filtered by state: `when` is "running", "stopped" or
-    // "any"; `needsPresets` hides emulator resize for fixed-size AVDs.
-    function pickActions(all, running, resizable) {
-        return all.filter(a => (!a.needsPresets || resizable) && (a.when === "any" || a.when === (running ? "running" : "stopped")));
+    // Actions are never removed from the list: state arrives from an async
+    // `redroid.sh status` poll, and filtering on it made the panel reflow under
+    // the cursor. Rows that don't apply are disabled instead.
+    function buildActions(all, running, resizable) {
+        return all.map(function (a) {
+            return {
+                key: a.key,
+                label: a.label,
+                subtitle: a.subtitle || "",
+                icon: a.icon,
+                disabled: (a.when === "running" && !running) || (a.when === "stopped" && running) || (a.needsPresets && !resizable)
+            };
+        });
+    }
+
+    // Disabled rows stay in the list but are never a keyboard stop.
+    function stepEnabled(from, to) {
+        const n = currentModel.length;
+        if (n === 0)
+            return from;
+        const dir = to < from ? -1 : 1;
+        for (let k = 0; k < n; k++) {
+            const j = ((to + dir * k) % n + n) % n;
+            if (currentModel[j].disabled !== true)
+                return j;
+        }
+        return from;
     }
 
     readonly property var redroidActions: {
         const running = (versionStates[String(pendingVersion)] || "stopped") === "running";
-        return pickActions([
+        return buildActions([
             {
-                key: "start",
-                label: "Start & open",
-                subtitle: sizeLabel(sizeFor(pendingVersion)),
-                icon: "󰐥",
-                when: "stopped"
+                key: running ? "open" : "start",
+                label: running ? "Open" : "Start & open",
+                subtitle: running ? "" : sizeLabel(sizeFor(pendingVersion)),
+                icon: running ? "󰖯" : "󰐥",
+                when: "any"
             },
             {
-                key: "start-size",
-                label: "Start with size…",
+                key: running ? "resize" : "start-size",
+                label: running ? "Resize screen…" : "Start with size…",
                 icon: "󰍹",
-                when: "stopped"
-            },
-            {
-                key: "open",
-                label: "Open",
-                icon: "󰖯",
-                when: "running"
-            },
-            {
-                key: "resize",
-                label: "Resize screen…",
-                icon: "󰍹",
-                when: "running"
+                when: "any"
             },
             {
                 key: "screenshot",
@@ -319,18 +333,12 @@ Scope {
 
     readonly property var waydroidActions: {
         const running = (versionStates["waydroid"] || "stopped") === "running";
-        return pickActions([
+        return buildActions([
             {
-                key: "start",
-                label: "Start & open",
-                icon: "󰐥",
-                when: "stopped"
-            },
-            {
-                key: "open",
-                label: "Open UI",
-                icon: "󰖯",
-                when: "running"
+                key: running ? "open" : "start",
+                label: running ? "Open UI" : "Start & open",
+                icon: running ? "󰖯" : "󰐥",
+                when: "any"
             },
             {
                 key: "screenshot",
@@ -380,24 +388,18 @@ Scope {
     readonly property var emulatorActions: {
         const running = pendingEmulator ? pendingEmulator.state === "running" : false;
         const resizable = !!(pendingEmulator && pendingEmulator.resizable);
-        return pickActions([
+        return buildActions([
             {
-                key: "start",
-                label: "Start & open",
-                icon: "󰐥",
-                when: "stopped"
+                key: running ? "open" : "start",
+                label: running ? "Focus window" : "Start & open",
+                icon: running ? "󰖯" : "󰐥",
+                when: "any"
             },
             {
                 key: "cold",
                 label: "Cold boot",
                 icon: "󰜉",
                 when: "stopped"
-            },
-            {
-                key: "open",
-                label: "Focus window",
-                icon: "󰖯",
-                when: "running"
             },
             {
                 key: "resize",
@@ -517,11 +519,12 @@ Scope {
             const wdState = versionStates["waydroid"] || "stopped";
             const wdTitle = "Waydroid";
             const wdSubtitle = "container session";
-            if (versionStates["waydroid"] !== undefined && Nav.matches(q, wdTitle + " " + wdSubtitle + " " + wdState + " android"))
+            if (Nav.matches(q, wdTitle + " " + wdSubtitle + " " + wdState + " android"))
                 out.push({
                     kind: "waydroid",
                     version: "waydroid",
                     state: wdState,
+                    disabled: !waydroidInstalled,
                     title: wdTitle,
                     subtitle: wdSubtitle,
                     icon: iconWaydroid
@@ -636,7 +639,8 @@ Scope {
                     key: a.key,
                     title: a.label,
                     subtitle: a.subtitle || "",
-                    icon: a.icon
+                    icon: a.icon,
+                    disabled: a.disabled
                 });
             }
         } else if (stage === "confirm") {
@@ -779,6 +783,7 @@ Scope {
                     if (p[3])
                         ports[p[0]] = parseInt(p[3]);
                 }
+                root.waydroidInstalled = states["waydroid"] !== undefined;
                 if (!sameJson(states, root.versionStates))
                     root.versionStates = states;
                 if (!sameJson(sizes, root.versionSizes))
@@ -885,6 +890,8 @@ Scope {
         if (idx < 0 || idx >= list.length)
             return;
         const e = list[idx];
+        if (e.disabled)
+            return;
         if (e.kind === "waydroid")
             return selectTarget("waydroid", -1, "");
         if (e.kind === "emulator")
@@ -919,6 +926,8 @@ Scope {
         if (idx < 0 || idx >= list.length)
             return;
         const a = list[idx];
+        if (a.disabled)
+            return;
         if (pendingVersion < 0 && !pendingWaydroid && !pendingEmu)
             return;
         if (pendingWaydroid) {
@@ -1082,7 +1091,7 @@ Scope {
                                 }
                                 const ni = Nav.keyIndex(event, root.currentCount, root.selectedIndex, 1, root.rowsVisible);
                                 if (ni >= 0) {
-                                    root.selectedIndex = ni;
+                                    root.selectedIndex = root.stepEnabled(root.selectedIndex, ni);
                                     event.accepted = true;
                                 }
                             }
@@ -1117,11 +1126,12 @@ Scope {
                                 required property var modelData
                                 required property int index
                                 readonly property bool isDeviceRow: modelData.kind === "version" || modelData.kind === "waydroid" || modelData.kind === "emulator"
+                                readonly property bool dimmed: modelData.disabled === true
                                 width: listView.width
                                 height: root.rowH
                                 radius: Theme.radiusSm
-                                color: root.selectedIndex === index ? Theme.surfaceHover : Theme.surface
-                                border.color: root.selectedIndex === index ? Qt.alpha(Theme.fg, 0.33) : Theme.border
+                                color: root.selectedIndex === index && !del.dimmed ? Theme.surfaceHover : Theme.surface
+                                border.color: root.selectedIndex === index && !del.dimmed ? Qt.alpha(Theme.fg, 0.33) : Theme.border
                                 border.width: 1
 
                                 RowLayout {
@@ -1143,6 +1153,7 @@ Scope {
                                             anchors.verticalCenterOffset: 0.5
                                             text: del.modelData.icon || "󰀲"
                                             color: del.isDeviceRow && del.modelData.state === "running" ? Theme.accent : Theme.fg
+                                            opacity: del.dimmed ? 0.4 : 1
                                             font.family: Theme.nerdFont
                                             font.pixelSize: 12
                                         }
@@ -1156,6 +1167,7 @@ Scope {
                                         Text {
                                             text: del.modelData.title || ""
                                             color: Theme.fg
+                                            opacity: del.dimmed ? 0.4 : 1
                                             font.family: Theme.monoFont
                                             font.pixelSize: 12
                                             font.bold: root.selectedIndex === del.index
@@ -1172,7 +1184,7 @@ Scope {
                                             text: del.modelData.subtitle || ""
                                             visible: text !== ""
                                             color: Theme.fg
-                                            opacity: 0.5
+                                            opacity: del.dimmed ? 0.25 : 0.5
                                             font.family: Theme.monoFont
                                             font.pixelSize: 10
                                             elide: Text.ElideRight
@@ -1207,8 +1219,10 @@ Scope {
 
                                 MouseArea {
                                     anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
+                                    cursorShape: del.dimmed ? Qt.ArrowCursor : Qt.PointingHandCursor
                                     onClicked: {
+                                        if (del.dimmed)
+                                            return;
                                         if (root.selectedIndex === del.index)
                                             root.onAccepted();
                                         else
