@@ -6,6 +6,8 @@
 # Usage: translate-cdp.sh <text> <source-lang> <target-lang>
 # Set TRANSLATE_BACKGROUND=1 to fill the window without moving or focusing it;
 # a newly launched window is parked in the minimized workspace instead.
+# Set TRANSLATE_PREPARE_ONLY=1 to only open/activate the window and fix the
+# language pair, leaving the source box untouched.
 # The window is launched when no translate page is open, or when the port is
 # dead because the browser is not running.
 set -u
@@ -15,9 +17,13 @@ text=${1-}
 sl=${2-}
 tl=${3-}
 background=${TRANSLATE_BACKGROUND:-0}
+prepare_only=${TRANSLATE_PREPARE_ONLY:-0}
 
 readonly origin="https://translate.google.com.eg/"
-readonly target="${origin}?hl=ar&tab=rT1&op=translate&sl=$sl&tl=$tl&text=$(jq -rn --arg t "$text" '$t|@uri')"
+readonly base="${origin}?hl=ar&tab=rT1&op=translate&sl=$sl&tl=$tl"
+readonly target="$base&text=$(jq -rn --arg t "$text" '$t|@uri')"
+launch_url=$target
+[ "$prepare_only" = 1 ] && launch_url=$base
 
 # Chromium derives an app window's class from the url, so this only matches the
 # translate app window -- not the browser's own window.
@@ -83,7 +89,7 @@ launch() {
 	# The profile may be owned by a process without the debugging port (a fresh
 	# login after the browser was reopened by hand); asking for it again is
 	# ignored when it is, and fixes it when it is not.
-	setsid brave-origin --app="$target" --test-type --password-store=basic \
+	setsid brave-origin --app="$launch_url" --test-type --password-store=basic \
 		--remote-debugging-port="$port" >/dev/null 2>&1 &
 	if [ "$background" = 1 ]; then
 		parkInMinimized
@@ -118,7 +124,8 @@ fi
 
 activate "$ws"
 
-cfg=$(jq -cn --arg t "$text" --arg tl "$tl" '{text: $t, tl: $tl}')
+cfg=$(jq -cn --arg t "$text" --arg tl "$tl" --argjson fill "$([ "$prepare_only" = 1 ] && echo false || echo true)" \
+	'{text: $t, tl: $tl, fill: $fill}')
 
 # One round trip: swap the languages when the page points the other way, then
 # overwrite the source box. Google re-translates on the input event.
@@ -153,6 +160,8 @@ js=$(cat <<'EOF'
 		if (!box || pair() !== c.tl)
 			return "bail";
 	}
+	if (!c.fill)
+		return "ready";
 	fill(box);
 	return "filled";
 })
@@ -163,13 +172,13 @@ out=$(send "$ws" "$(jq -cn --arg e "$js($cfg)" \
 	'{id: 1, method: "Runtime.evaluate", params: {expression: $e, returnByValue: true, awaitPromise: true, userGesture: true}}')")
 
 case $out in
-*'"value":"filled"'*)
+*'"value":"filled"'*|*'"value":"ready"'*)
 	[ "$background" = 1 ] || bringToFront
 	exit 0
 	;;
 esac
 
-# Not fillable: a page mid-load, a pair the swap cannot reach, or a changed UI.
-# Reloading with text= in the url always lands on the right state.
-send "$ws" "$(jq -cn --arg u "$target" '{id: 1, method: "Page.navigate", params: {url: $u}}')" >/dev/null
+# Not usable: a page mid-load, a pair the swap cannot reach, or a changed UI.
+# Reloading always lands on the right state; prepare-only omits the text.
+send "$ws" "$(jq -cn --arg u "$launch_url" '{id: 1, method: "Page.navigate", params: {url: $u}}')" >/dev/null
 [ "$background" = 1 ] || bringToFront
