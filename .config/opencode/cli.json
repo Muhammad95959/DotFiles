@@ -22,7 +22,8 @@
   "session": {
     "sidebar": "hide",
     "scrollbar": false,
-    "thinking": "show"
+    "thinking": "show",
+    "verbosity": "high"
   },
   "animations": true,
   "terminal": {
