@@ -29,8 +29,6 @@ import "modules/todo"
 import "modules/urlMpv"
 import "modules/virtManager"
 import "modules/wallpaper"
-import "modules/zathuraHistory"
-import "modules/zathuraRecolor"
 
 ShellRoot {
     // ── Bar ────────────────────────────────────────────────────────────
@@ -71,9 +69,8 @@ ShellRoot {
     // ── Notifications  ─────────────────────────────────────────────────
     Notifications {}
 
-    // ── Media History ──────────────────────────────────────────────────
+    // ── Mpv History ──────────────────────────────────────────────────
     MpvHistory {}
-    ZathuraHistory {}
 
     // ── URL → MPV ──────────────────────────────────────────────────────
     UrlMpv {}
@@ -92,9 +89,6 @@ ShellRoot {
 
     // ── Brave ──────────────────────────────────────────────────────────
     BraveHistory {}
-
-    // ── Theming ────────────────────────────────────────────────────────
-    ZathuraRecolor {}
 
     // ── VirtManager ────────────────────────────────────────────────────
     VirtManager {}
