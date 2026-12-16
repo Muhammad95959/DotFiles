@@ -55,6 +55,15 @@ docker_out() {
   return 0
 }
 
+# Cheap pre-check so status polling doesn't spawn docker and its sudo fallback
+# while the daemon is down. The socket also exists under socket activation.
+docker_running() {
+  [ -n "${DOCKER_HOST:-}" ] && return 0
+  [[ -S /var/run/docker.sock ]] && return 0
+  command -v systemctl >/dev/null 2>&1 || return 0
+  systemctl is-active --quiet docker docker.socket 2>/dev/null
+}
+
 is_running() { docker_out ps --format '{{.Names}}' | grep -qx "$1"; }
 container_exists() { docker_out ps -a --format '{{.Names}}' | grep -qx "$1"; }
 have_image() { docker_out images --format '{{.Repository}}:{{.Tag}}' | grep -qx "$1"; }
@@ -116,6 +125,14 @@ load_size() {
   s="$(cat "$STATE_DIR/last-size-$1" 2>/dev/null)" || return 0
   [ -n "$s" ] || return 0
   printf '%s' "${s// /@}"
+}
+
+# Same value as load_size, left in REPLY so status polling spawns no cat.
+read_size() {
+  REPLY=""
+  [ -r "$STATE_DIR/last-size-$1" ] || return 0
+  IFS= read -r REPLY <"$STATE_DIR/last-size-$1" || true
+  REPLY="${REPLY// /@}"
 }
 
 booted() {
@@ -199,6 +216,12 @@ have_waydroid() { command -v waydroid >/dev/null 2>&1; }
 
 waydroid_session_running() {
   have_waydroid || return 1
+  # The session manager owns id.waydro.Session on the user bus while a session
+  # exists; checking that is a few ms, versus ~0.2s for the Python CLI. Only
+  # ask the CLI to confirm when the name is actually present.
+  if command -v busctl >/dev/null 2>&1; then
+    busctl --user --no-pager status id.waydro.Session >/dev/null 2>&1 || return 1
+  fi
   timeout 5 waydroid status 2>/dev/null | grep -q 'Session:.*RUNNING'
 }
 
@@ -1017,18 +1040,22 @@ cmd_clear() {
 }
 
 cmd_status() {
-  local v name port size state names list=()
+  local v name port state names list=()
   # Callers may pass their own version list; fall back to the built-in one.
   for v in "$@"; do [[ "$v" =~ ^[0-9]+$ ]] && list+=("$v"); done
   ((${#list[@]})) || list=("${VERSIONS[@]}")
   # One docker call for every version; a port listener alone proves nothing.
-  names="$(docker_out ps --format '{{.Names}}')"
+  names=""
+  if docker_running; then names="$(docker_out ps --format '{{.Names}}')"; fi
   for v in "${list[@]}"; do
-    name="$(name_for "$v")"
-    port="$(port_for "$v")"
-    if printf '%s\n' "$names" | grep -qx "$name"; then state=running; else state=stopped; fi
-    size="$(load_size "$v")"
-    printf '%s\t%s\t%s\t%s\n' "$v" "$state" "$size" "$port"
+    name="$NAME_PREFIX$v"
+    port="$((BASE_PORT + v))"
+    case $'\n'"$names"$'\n' in
+      *$'\n'"$name"$'\n'*) state=running ;;
+      *) state=stopped ;;
+    esac
+    read_size "$v"
+    printf '%s\t%s\t%s\t%s\n' "$v" "$state" "$REPLY" "$port"
   done
   if have_waydroid; then
     if waydroid_session_running; then state=running; else state=stopped; fi

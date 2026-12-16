@@ -52,9 +52,14 @@ Scope {
     Connections {
         target: Hyprland
         function onRawEvent(event) {
-            // None of these change anything the bar renders.
+            // None of these change anything the bar renders: title events
+            // (the bar shows the class), layer churn, and per-frame move/resize
+            // events while dragging or resizing windows. Workspace moves arrive
+            // as movewindowv2 and still tick.
             const n = event.name;
-            if (n === "windowtitle" || n === "activewindowv2" || n === "openlayer" || n === "closelayer")
+            if (n === "windowtitle" || n === "windowtitlev2" || n === "activewindowv2"
+                || n === "movewindow" || n === "resizewindow"
+                || n === "openlayer" || n === "closelayer")
                 return;
             barState._hyprTick++;
             if (event.name === "submap") {
