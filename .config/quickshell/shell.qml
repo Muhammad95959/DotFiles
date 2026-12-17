@@ -19,6 +19,7 @@ import "modules/powermenu"
 import "modules/redroid"
 import "modules/glyphPicker"
 import "modules/pass"
+import "modules/polkit"
 import "modules/qmenu"
 import "modules/showkeys"
 import "modules/systemd"
@@ -112,6 +113,9 @@ ShellRoot {
 
     // ── Pass  ──────────────────────────────────────────────────────────
     Pass {}
+
+    // ── Polkit ─────────────────────────────────────────────────────────
+    Polkit {}
 
     // ── Showkeys ───────────────────────────────────────────────────────
     Showkeys {}
