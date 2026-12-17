@@ -67,6 +67,7 @@ keymap = [
 	{ on = "x",         run = "yank --cut",                  desc = "Yank selected files (cut)" },
 	{ on = "p",         run = "paste",                       desc = "Paste yanked files" },
 	{ on = "P",         run = "paste --force",               desc = "Paste yanked files (overwrite if the destination exists)" },
+	{ on = "<C-p>",     run = "plugin ultracopier paste",    desc = "Paste yanked files via Ultracopier" },
 	{ on = "-",         run = "link",                        desc = "Symlink the absolute path of yanked files" },
 	{ on = "_",         run = "link --relative",             desc = "Symlink the relative path of yanked files" },
 	{ on = "<C-->",     run = "hardlink",                    desc = "Hardlink yanked files" },
@@ -598,10 +599,11 @@ on   = [ "<A-Space>", "c" ]
 run  = "plugin chmod"
 desc = "Chmod on selected files"
 
-### mount plugin
+### storage dialog (USB, phones, network, LUKS)
 [[mgr.prepend_keymap]]
 on  = "M"
-run = "plugin mount"
+run = "plugin storage"
+desc = "External storage (USB, phones, network, LUKS)"
 
 ### simple-tag plugin
 [[mgr.prepend_keymap]]
