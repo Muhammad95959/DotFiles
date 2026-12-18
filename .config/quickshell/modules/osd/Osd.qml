@@ -6,6 +6,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Networking
 import Quickshell.Services.Pipewire
+import Quickshell.Services.UPower
 import Quickshell.Wayland
 
 import "../common"
@@ -26,7 +27,9 @@ Scope {
     property int duration: 1400
     property string iconKey: ""
     property bool mutedTint: false
+    property bool urgentTint: false
     property bool networkOsd: true
+    property bool batteryOsd: true
 
     PwObjectTracker {
         objects: [Pipewire.defaultAudioSink, Pipewire.defaultAudioSource]
@@ -79,6 +82,27 @@ Scope {
             return "󰃟";
         if (n === "brightness-high")
             return "󰃠";
+        if (n === "battery-charging" || n === "battery-plugged" || n === "charging")
+            return "󰂄";
+        if (n === "battery-full")
+            return "󰁹";
+        if (n === "battery-low")
+            return "󰂃";
+        if (n === "battery-empty" || n === "battery-critical")
+            return "󱉝";
+        if (n === "battery" || n === "battery-discharging") {
+            if (percent <= 10)
+                return "󰁺";
+            if (percent <= 30)
+                return "󰁼";
+            if (percent <= 50)
+                return "󰁾";
+            if (percent <= 70)
+                return "󰂀";
+            if (percent <= 90)
+                return "󰂂";
+            return "󰁹";
+        }
         if (n.length > 0)
             return name;
         if (percent <= 0)
@@ -108,6 +132,7 @@ Scope {
         hasProgress = hasProg;
         connecting = false;
         mutedTint = isMutedIcon(iconKey);
+        urgentTint = false;
         message = hasProg ? (label !== "" ? label : val + "%") : label;
         icon = iconFor(iconName, pct);
         duration = Math.max(0, Math.round(dur === undefined ? 1400 : dur));
@@ -473,6 +498,92 @@ Scope {
         }
     }
 
+    // ── Battery ───────────────────────────────────────────────────────
+    // UPower is DBus signal-driven; the bar widget already loads the service.
+    property int _lastBatteryCategory: -1
+    property bool _batInit: false
+    property bool _low10Warned: false
+    property bool _low5Warned: false
+
+    Connections {
+        target: UPower.displayDevice
+        ignoreUnknownSignals: true
+        function onStateChanged() {
+            osdRoot.batteryChanged();
+        }
+        function onPercentageChanged() {
+            osdRoot.batteryChanged();
+        }
+    }
+
+    function batteryCategory(dev) {
+        if (!dev)
+            return -1;
+        switch (dev.state) {
+        case UPowerDeviceState.Charging:
+        case UPowerDeviceState.PendingCharge:
+            return 1;
+        case UPowerDeviceState.Discharging:
+        case UPowerDeviceState.PendingDischarge:
+            return 2;
+        case UPowerDeviceState.FullyCharged:
+            return 3;
+        case UPowerDeviceState.Empty:
+            return 4;
+        }
+        return 0;
+    }
+
+    function batteryChanged() {
+        const dev = UPower.displayDevice;
+        if (!dev || !dev.isLaptopBattery)
+            return;
+        const cat = batteryCategory(dev);
+        const pct = Math.max(0, Math.min(100, Math.round(dev.percentage * 100)));
+        if (!_batInit) {
+            _lastBatteryCategory = cat;
+            _batInit = true;
+            _low10Warned = cat === 2 && pct <= 10;
+            _low5Warned = cat === 2 && pct <= 5;
+            return;
+        }
+        const changed = cat !== _lastBatteryCategory;
+        _lastBatteryCategory = cat;
+        if (cat === 1) {
+            _low10Warned = false;
+            _low5Warned = false;
+        }
+        if (!batteryOsd)
+            return;
+        if (changed && cat === 1)
+            present("battery-charging", "", pct, 100, 1800);
+        else if (changed && cat === 3)
+            present("battery-full", "Fully charged", null, 100, 1800);
+        else if (changed && cat === 4) {
+            present("battery-empty", "Battery empty", null, 100, 2600);
+            urgentTint = true;
+        } else if (cat === 2) {
+            if (!batteryLowWarn(pct) && changed)
+                present("battery", "", pct, 100, 1800);
+        }
+    }
+
+    function batteryLowWarn(pct) {
+        if (pct <= 5 && !_low5Warned) {
+            _low5Warned = true;
+            present("battery-empty", "Battery critical", pct, 100, 2600);
+            urgentTint = true;
+            return true;
+        }
+        if (pct <= 10 && !_low10Warned) {
+            _low10Warned = true;
+            present("battery-low", "Low battery", pct, 100, 2600);
+            urgentTint = true;
+            return true;
+        }
+        return false;
+    }
+
     Timer {
         interval: 140
         repeat: true
@@ -539,6 +650,12 @@ Scope {
             osdRoot.showNum(on === "on" || on === "1" || on === "true");
             return "ok";
         }
+        function battery(level: string): string {
+            const dev = UPower.displayDevice;
+            const pct = level !== "" ? osdRoot.toInt(level) : (dev ? Math.round(dev.percentage * 100) : 0);
+            osdRoot.present(dev && osdRoot.batteryCategory(dev) === 1 ? "battery-charging" : "battery", "", pct, 100, 1800);
+            return "ok";
+        }
     }
 
     LazyLoader {
@@ -588,7 +705,7 @@ Scope {
 
                         Text {
                             text: osdRoot.connecting && osdRoot.iconKey === "wifi" ? osdRoot._wifiFrames[osdRoot._iconFrame] : osdRoot.icon
-                            color: osdRoot.mutedTint ? Qt.alpha(Theme.fg, 0.45) : Theme.fg
+                            color: osdRoot.urgentTint ? Theme.urgent : osdRoot.mutedTint ? Qt.alpha(Theme.fg, 0.45) : Theme.fg
                             font.family: Theme.nerdFont
                             font.pixelSize: 28
                             width: 36
@@ -617,7 +734,7 @@ Scope {
                                     return parent.width * (osdRoot.value / osdRoot.maxValue);
                                 }
                                 radius: 3
-                                color: osdRoot.mutedTint ? Qt.alpha(Theme.fg, 0.45) : Theme.fg
+                                color: osdRoot.urgentTint ? Theme.urgent : osdRoot.mutedTint ? Qt.alpha(Theme.fg, 0.45) : Theme.fg
                                 Behavior on width {
                                     enabled: osdRoot.opened
                                     NumberAnimation {
@@ -646,7 +763,7 @@ Scope {
                         Text {
                             visible: osdRoot.message !== "" && osdRoot.hasProgress
                             text: osdRoot.message
-                            color: osdRoot.mutedTint ? Qt.alpha(Theme.fg, 0.60) : Theme.fg
+                            color: osdRoot.urgentTint ? Theme.urgent : osdRoot.mutedTint ? Qt.alpha(Theme.fg, 0.60) : Theme.fg
                             font.family: Theme.monoFont
                             font.pixelSize: 15
                             font.bold: true
@@ -658,7 +775,7 @@ Scope {
                         Text {
                             visible: osdRoot.message !== "" && !osdRoot.hasProgress
                             text: osdRoot.message
-                            color: Theme.fg
+                            color: osdRoot.urgentTint ? Theme.urgent : Theme.fg
                             font.family: Theme.monoFont
                             font.pixelSize: 13
                             font.bold: true
