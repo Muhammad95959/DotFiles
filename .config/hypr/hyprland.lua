@@ -30,6 +30,8 @@ local scratchpad_window    = nil
 local last_tiled_window    = {}
 local last_floating_window = {}
 local smart_gaps           = true
+local SCROLL_REPEAT_MS     = 25
+local scroll_timer
 
 -------------------
 ---- AUTOSTART ----
@@ -44,6 +46,7 @@ hl.on("hyprland.start", function()
   hl.exec_cmd("wl-clip-persist --clipboard regular")
   hl.exec_cmd("wl-paste --type text --watch cliphist store")
   hl.exec_cmd("wl-paste --type image --watch cliphist store")
+  hl.exec_cmd('pkill -x ydotoold; rm -f "$XDG_RUNTIME_DIR/.ydotool_socket"; ydotoold')
   hl.exec_cmd("dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP")
   hl.exec_cmd("brave-origin --test-type --remote-debugging-port=9999 --app=file:///home/muhammad/Projects/new-tab-page/index.html")
   hl.exec_cmd("aria2c -d '/home/muhammad/Downloads' --enable-rpc --rpc-listen-all --rpc-allow-origin-all --rpc-listen-port=6800")
@@ -377,6 +380,34 @@ local function smart_focus(dir)
       hl.dispatch(hl.dsp.window.bring_to_top())
     end
   end)
+end
+
+local function pointer_move(dx, dy)
+  return hl.dsp.exec_cmd(string.format("ydotool mousemove -- %d %d", dx, dy))
+end
+
+local function wheel_tick(dy)
+  return hl.dispatch(hl.dsp.exec_cmd(string.format("ydotool mousemove -w -- 0 %d", dy)))
+end
+
+local function scroll_repeat(dy)
+  return function()
+    if not scroll_timer then
+      scroll_timer = hl.timer(function()
+        if hl.is_key_down("k") then
+          wheel_tick(1)
+        elseif hl.is_key_down("j") then
+          wheel_tick(-1)
+        else
+          scroll_timer:set_enabled(false)
+        end
+      end, { timeout = SCROLL_REPEAT_MS, type = "repeat" })
+      scroll_timer:set_enabled(false)
+    end
+
+    scroll_timer:set_enabled(true)
+    return wheel_tick(dy)
+  end
 end
 
 local function smart_cycle(cycle_dir)
@@ -760,25 +791,25 @@ hl.define_submap("mouse", function()
   hl.bind("g",         hl.dsp.exec_cmd(reset .. " wl-kbptr -o modes=floating,click -o mode_floating.source=detect -o mode_floating.label_font_size='14 50% 100'"))
   hl.bind("SEMICOLON", hl.dsp.exec_cmd(reset .. " wl-kbptr -o modes=split && hyprctl dispatch 'hl.dsp.submap(\"mouse\")'"))
 
-  hl.bind("h",           hl.dsp.exec_cmd("wlrctl pointer move -30  0"), { repeating = true })
-  hl.bind("j",           hl.dsp.exec_cmd("wlrctl pointer move  0  30"), { repeating = true })
-  hl.bind("k",           hl.dsp.exec_cmd("wlrctl pointer move  0 -30"), { repeating = true })
-  hl.bind("l",           hl.dsp.exec_cmd("wlrctl pointer move  30  0"), { repeating = true })
-  hl.bind(mod .. " + h", hl.dsp.exec_cmd("wlrctl pointer move -5  0"),  { repeating = true })
-  hl.bind(mod .. " + j", hl.dsp.exec_cmd("wlrctl pointer move  0  5"),  { repeating = true })
-  hl.bind(mod .. " + k", hl.dsp.exec_cmd("wlrctl pointer move  0 -5"),  { repeating = true })
-  hl.bind(mod .. " + l", hl.dsp.exec_cmd("wlrctl pointer move  5  0"),  { repeating = true })
-  hl.bind("SHIFT + h",   hl.dsp.exec_cmd("wlrctl pointer move -60  0"), { repeating = true })
-  hl.bind("SHIFT + j",   hl.dsp.exec_cmd("wlrctl pointer move  0  60"), { repeating = true })
-  hl.bind("SHIFT + k",   hl.dsp.exec_cmd("wlrctl pointer move  0 -60"), { repeating = true })
-  hl.bind("SHIFT + l",   hl.dsp.exec_cmd("wlrctl pointer move  60  0"), { repeating = true })
+  hl.bind("h",           pointer_move(-30,  0), { repeating = true })
+  hl.bind("j",           pointer_move( 0,  30), { repeating = true })
+  hl.bind("k",           pointer_move( 0, -30), { repeating = true })
+  hl.bind("l",           pointer_move( 30,  0), { repeating = true })
+  hl.bind(mod .. " + h", pointer_move(-5,  0),  { repeating = true })
+  hl.bind(mod .. " + j", pointer_move( 0,  5),  { repeating = true })
+  hl.bind(mod .. " + k", pointer_move( 0, -5),  { repeating = true })
+  hl.bind(mod .. " + l", pointer_move( 5,  0),  { repeating = true })
+  hl.bind("SHIFT + h",   pointer_move(-60,  0), { repeating = true })
+  hl.bind("SHIFT + j",   pointer_move( 0,  60), { repeating = true })
+  hl.bind("SHIFT + k",   pointer_move( 0, -60), { repeating = true })
+  hl.bind("SHIFT + l",   pointer_move( 60,  0), { repeating = true })
 
-  hl.bind("f", hl.dsp.exec_cmd("wlrctl pointer click left"),   { repeating = true })
-  hl.bind("d", hl.dsp.exec_cmd("wlrctl pointer click middle"), { repeating = true })
-  hl.bind("s", hl.dsp.exec_cmd("wlrctl pointer click right"),  { repeating = true })
+  hl.bind("f", hl.dsp.exec_cmd("ydotool click 0xC0"))
+  hl.bind("d", hl.dsp.exec_cmd("ydotool click 0xC2"))
+  hl.bind("s", hl.dsp.exec_cmd("ydotool click 0xC1"))
 
-  hl.bind("ALT + k", hl.dsp.exec_cmd("sudo ydotool mousemove -w -- 0  1"), { repeating = true }) -- wheel up
-  hl.bind("ALT + j", hl.dsp.exec_cmd("sudo ydotool mousemove -w -- 0 -1"), { repeating = true }) -- wheel down
+  hl.bind("ALT + k", scroll_repeat(1))  -- wheel up
+  hl.bind("ALT + j", scroll_repeat(-1)) -- wheel down
 
   hl.bind("1", hl.dsp.cursor.move({ x = 0,    y = 0 }))
   hl.bind("2", hl.dsp.cursor.move({ x = 1920, y = 0 }))
