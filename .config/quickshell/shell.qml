@@ -22,6 +22,7 @@ import "modules/pass"
 import "modules/polkit"
 import "modules/qmenu"
 import "modules/showkeys"
+import "modules/sioyekHistory"
 import "modules/systemd"
 import "modules/reload"
 import "modules/resize"
@@ -72,6 +73,9 @@ ShellRoot {
 
     // ── Mpv History ──────────────────────────────────────────────────
     MpvHistory {}
+
+    // ── Sioyek History ────────────────────────────────────────────────
+    SioyekHistory {}
 
     // ── URL → MPV ──────────────────────────────────────────────────────
     UrlMpv {}
