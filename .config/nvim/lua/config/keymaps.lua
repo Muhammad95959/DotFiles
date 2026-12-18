@@ -37,6 +37,21 @@ vim.keymap.set("c", "<Up>", 'pumvisible() ? "\\<C-p>" : "\\<C-k>"', { silent = t
 
 vim.keymap.set("n", "<A-Space>k", ':silent !kitty "%:p:h" &<cr>', { silent = true, desc = "Kitty" })
 
+vim.keymap.set("n", "Q", function()
+  local reg = vim.fn.reg_recorded()
+  return reg == "" and "" or ("@" .. reg)
+end, { expr = true, desc = "Replay last recorded macro" })
+
+vim.keymap.set("x", "Q", function()
+  local reg = vim.fn.reg_recorded()
+  if reg == "" then
+    return ""
+  elseif vim.fn.mode() == "V" then
+    return ":normal! @" .. reg .. "<CR>"
+  end
+  return "Q"
+end, { silent = true, expr = true, desc = "Replay last recorded macro" })
+
 function Save_and_close_buffer()
   if #vim.fn.getbufinfo({ buflisted = 1 }) > 1 then
     vim.cmd("w | bdelete")
