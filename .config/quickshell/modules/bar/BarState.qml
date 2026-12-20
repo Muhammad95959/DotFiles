@@ -25,6 +25,8 @@ Scope {
     property double _prevTotal: -1
     property int wifiSignal: -1
     property bool wifiConnected: false
+    property bool wiredConnected: false
+    readonly property int networkConnectivity: Networking.connectivity
     property string wifiIface: ""
     property var wifiDevice: null
     property string bilalText: ""
@@ -254,15 +256,15 @@ Scope {
         delegate: Connections {
             required property var modelData
             target: modelData
-            Component.onCompleted: barState.syncWifi()
+            Component.onCompleted: barState.syncNetwork()
             function onConnectedChanged() {
-                barState.syncWifi();
+                barState.syncNetwork();
             }
             function onStateChanged() {
-                barState.syncWifi();
+                barState.syncNetwork();
             }
             function onNameChanged() {
-                barState.syncWifi();
+                barState.syncNetwork();
             }
         }
     }
@@ -278,15 +280,17 @@ Scope {
         printErrors: false
         onLoaded: barState.updateWireless()
     }
-    function syncWifi() {
+    function syncNetwork() {
         const ds = Networking.devices.values;
         let dev = null;
+        let wired = false;
         for (let i = 0; i < ds.length; i++) {
-            if (ds[i].type === DeviceType.Wifi && ds[i].connected) {
+            if (ds[i].type === DeviceType.Wifi && ds[i].connected && !dev)
                 dev = ds[i];
-                break;
-            }
+            else if (ds[i].type === DeviceType.Wired && ds[i].connected)
+                wired = true;
         }
+        barState.wiredConnected = wired;
         barState.wifiDevice = dev;
         const up = dev !== null;
         if (barState.wifiConnected !== up)

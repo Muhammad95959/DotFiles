@@ -3,6 +3,7 @@ import QtQuick
 import QtQml.Models
 
 import Quickshell
+import Quickshell.Bluetooth
 import Quickshell.Io
 import Quickshell.Networking
 import Quickshell.Services.Pipewire
@@ -21,15 +22,19 @@ Scope {
     property int value: 0
     property int maxValue: 100
     property bool hasProgress: true
-    property bool connecting: false
-    property int _iconFrame: 0
-    readonly property var _wifiFrames: ["󰤟", "󰤢", "󰤥", "󰤢"]
     property int duration: 1400
     property string iconKey: ""
     property bool mutedTint: false
     property bool urgentTint: false
+    property bool positiveTint: false
+    property bool accentTint: false
+    property bool orangeTint: false
     property bool networkOsd: true
     property bool batteryOsd: true
+    property bool bluetoothOsd: true
+
+    readonly property color _fgColor: urgentTint ? Theme.urgent : positiveTint ? Theme.positive : orangeTint ? Theme.orange : accentTint ? Theme.accent : mutedTint ? Qt.alpha(Theme.fg, 0.45) : Theme.fg
+    readonly property color _barColor: urgentTint ? Theme.urgent : positiveTint ? Theme.positive : orangeTint ? Theme.orange : accentTint ? Theme.accent : mutedTint ? Qt.alpha(Theme.fg, 0.45) : Theme.fg
 
     PwObjectTracker {
         objects: [Pipewire.defaultAudioSink, Pipewire.defaultAudioSource]
@@ -63,6 +68,12 @@ Scope {
             return "󰤨";
         if (n === "wifi-off" || n === "network-wireless-off")
             return "󰤭";
+        if (n === "wifi-check" || n === "internet-ok")
+            return "󱚽";
+        if (n === "wifi-alert")
+            return "󱚵";
+        if (n === "headphones" || n === "headphones-bt" || n === "bluetooth")
+            return "󰥰";
         if (n === "ethernet" || n === "wired")
             return "󰈀";
         if (n === "network" || n === "internet")
@@ -82,10 +93,14 @@ Scope {
             return "󰃟";
         if (n === "brightness-high")
             return "󰃠";
-        if (n === "battery-charging" || n === "battery-plugged" || n === "charging")
+        if (n === "battery-charging" || n === "charging")
             return "󰂄";
+        if (n === "battery-plugged")
+            return "󰚥";
+        if (n === "battery-unplugged" || n === "battery-on-battery")
+            return "󰚦";
         if (n === "battery-full")
-            return "󰁹";
+            return "󱟢";
         if (n === "battery-low")
             return "󰂃";
         if (n === "battery-empty" || n === "battery-critical")
@@ -130,9 +145,11 @@ Scope {
         maxValue = max;
         value = val;
         hasProgress = hasProg;
-        connecting = false;
         mutedTint = isMutedIcon(iconKey);
         urgentTint = false;
+        positiveTint = false;
+        accentTint = false;
+        orangeTint = false;
         message = hasProg ? (label !== "" ? label : val + "%") : label;
         icon = iconFor(iconName, pct);
         duration = Math.max(0, Math.round(dur === undefined ? 1400 : dur));
@@ -144,12 +161,6 @@ Scope {
             hideTimer.restart();
         else
             hideTimer.stop();
-    }
-
-    function presentConnecting(iconName, text, dur) {
-        _iconFrame = 0;
-        present(iconName, text, null, 100, dur === undefined ? 8000 : dur);
-        connecting = true;
     }
 
     // String-based API kept for IPC and the JSON `open()` payload.
@@ -315,10 +326,42 @@ Scope {
     property int _lastVol: -1
     property bool _lastMuted: false
     property bool _initialized: false
+    property bool _sinkSwitching: false
     property int _lastMicVol: -1
     property bool _lastMicMuted: false
     property bool _micInitialized: false
+    property bool _micSwitching: false
 
+    Connections {
+        target: Pipewire
+        ignoreUnknownSignals: true
+        function onDefaultAudioSinkChanged() {
+            osdRoot._sinkSwitching = true;
+            osdRoot._initialized = false;
+            sinkSettle.restart();
+        }
+        function onDefaultAudioSourceChanged() {
+            osdRoot._micSwitching = true;
+            osdRoot._micInitialized = false;
+            micSettle.restart();
+        }
+    }
+    Timer {
+        id: sinkSettle
+        interval: 450
+        onTriggered: {
+            osdRoot.syncSinkBaseline();
+            osdRoot._sinkSwitching = false;
+        }
+    }
+    Timer {
+        id: micSettle
+        interval: 450
+        onTriggered: {
+            osdRoot.syncMicBaseline();
+            osdRoot._micSwitching = false;
+        }
+    }
     Connections {
         target: Pipewire.defaultAudioSink ? Pipewire.defaultAudioSink.audio : null
         ignoreUnknownSignals: true
@@ -340,9 +383,29 @@ Scope {
         }
     }
 
+    function syncSinkBaseline() {
+        const sink = Pipewire.defaultAudioSink;
+        if (!sink || !sink.audio) {
+            _initialized = false;
+            return;
+        }
+        _lastVol = Math.round(sink.audio.volume * 100);
+        _lastMuted = sink.audio.muted;
+        _initialized = true;
+    }
+    function syncMicBaseline() {
+        const src = Pipewire.defaultAudioSource;
+        if (!src || !src.audio) {
+            _micInitialized = false;
+            return;
+        }
+        _lastMicVol = Math.round(src.audio.volume * 100);
+        _lastMicMuted = src.audio.muted;
+        _micInitialized = true;
+    }
     function volumeChanged() {
         const sink = Pipewire.defaultAudioSink;
-        if (!sink || !sink.audio)
+        if (!sink || !sink.audio || _sinkSwitching)
             return;
         const vol = Math.round(sink.audio.volume * 100);
         const muted = sink.audio.muted;
@@ -360,7 +423,7 @@ Scope {
     }
     function micChanged() {
         const src = Pipewire.defaultAudioSource;
-        if (!src || !src.audio)
+        if (!src || !src.audio || _micSwitching)
             return;
         const vol = Math.round(src.audio.volume * 100);
         const muted = src.audio.muted;
@@ -385,11 +448,32 @@ Scope {
     property var _netStates: ({})
     property int _lastConnectivity: -1
     property bool _netReady: false
+    property bool _lastDisconnectedWifi: true
 
     Timer {
         interval: 2500
         running: true
-        onTriggered: osdRoot._netReady = true
+        onTriggered: {
+            osdRoot._netReady = true;
+            osdRoot.batteryChanged();
+        }
+    }
+    Timer {
+        id: netOutcomeTimer
+        interval: 2000
+        onTriggered: osdRoot.showNetworkOutcome(true)
+    }
+    Timer {
+        id: netDisconnectTimer
+        interval: 700
+        onTriggered: {
+            if (!osdRoot._netReady || !osdRoot.networkOsd)
+                return;
+            if (osdRoot.hasConnectedDevice() || !Networking.wifiEnabled)
+                return;
+            osdRoot.present(osdRoot._lastDisconnectedWifi ? "wifi-off" : "network-off", "Disconnected", null, 100, 1800);
+            osdRoot.mutedTint = true;
+        }
     }
 
     Component.onCompleted: {
@@ -397,6 +481,9 @@ Scope {
         for (let i = 0; i < ds.length; i++)
             osdRoot._netStates[ds[i].name] = ds[i].state;
         osdRoot._lastConnectivity = Networking.connectivity;
+        if (Networking.canCheckConnectivity)
+            Networking.connectivityCheckEnabled = true;
+        osdRoot.batteryChanged();
     }
 
     Instantiator {
@@ -414,6 +501,8 @@ Scope {
     Connections {
         target: Networking
         function onWifiEnabledChanged() {
+            netOutcomeTimer.stop();
+            netDisconnectTimer.stop();
             if (!osdRoot._netReady || !osdRoot.networkOsd)
                 return;
             if (Networking.wifiEnabled)
@@ -441,33 +530,71 @@ Scope {
         return connecting;
     }
 
+    function connectedDeviceInfo() {
+        const ds = Networking.devices.values;
+        for (let i = 0; i < ds.length; i++) {
+            const d = ds[i];
+            if (!d.connected)
+                continue;
+            if (d.type === DeviceType.Wifi) {
+                const name = networkDeviceName(d);
+                return { wired: false, label: name !== "" ? name : "Wi-Fi" };
+            }
+            if (d.type === DeviceType.Wired)
+                return { wired: true, label: "Ethernet" };
+        }
+        return null;
+    }
+
+    function showNetworkFull(info) {
+        if (!info)
+            return;
+        osdRoot.present(info.wired ? "ethernet" : "wifi-check", info.label, null, 100, 1800);
+    }
+
+    function showNetworkOutcome(allowFallback) {
+        const info = connectedDeviceInfo();
+        if (!info || !osdRoot._netReady || !osdRoot.networkOsd)
+            return;
+        const c = Networking.connectivity;
+        if (c === NetworkConnectivity.Full) {
+            showNetworkFull(info);
+        } else if (c === NetworkConnectivity.Limited || c === NetworkConnectivity.None) {
+            osdRoot.present("wifi-alert", "No internet", null, 100, 2200);
+            osdRoot.mutedTint = true;
+        } else if (c === NetworkConnectivity.Portal) {
+            osdRoot.present("network", "Sign in to network", null, 100, 2600);
+        } else if (allowFallback) {
+            osdRoot.present(info.wired ? "ethernet" : "wifi", info.label, null, 100, 1800);
+        }
+    }
+
     function networkDeviceChanged(dev) {
         const key = dev.name || "";
         const prev = osdRoot._netStates[key];
         osdRoot._netStates[key] = dev.state;
-        if (!osdRoot._netReady || !osdRoot.networkOsd || prev === dev.state)
+        if (prev === dev.state)
             return;
         const isWifi = dev.type === DeviceType.Wifi;
         const isWired = dev.type === DeviceType.Wired;
         if (!isWifi && !isWired)
             return;
-        const iconName = isWifi ? "wifi" : "ethernet";
-        const label = isWifi ? (networkDeviceName(dev) || "Wi-Fi") : "Ethernet";
-
-        switch (dev.state) {
-        case ConnectionState.Connecting:
-            osdRoot.presentConnecting(iconName, "Connecting…", 8000);
-            break;
-        case ConnectionState.Connected:
-            osdRoot.present(iconName, label, null, 100, 1800);
-            break;
-        case ConnectionState.Disconnecting:
-            osdRoot.presentConnecting(iconName, "Disconnecting…", 4000);
-            break;
-        case ConnectionState.Disconnected:
-            osdRoot.present(isWifi ? "wifi-off" : "network-off", "Disconnected", null, 100, 1800);
-            osdRoot.mutedTint = true;
-            break;
+        if (!osdRoot._netReady || !osdRoot.networkOsd)
+            return;
+        if (dev.state === ConnectionState.Connected) {
+            osdRoot._lastDisconnectedWifi = isWifi;
+            netDisconnectTimer.stop();
+            const c = Networking.connectivity;
+            if (c === NetworkConnectivity.Full) {
+                netOutcomeTimer.stop();
+                showNetworkFull(connectedDeviceInfo());
+            } else {
+                netOutcomeTimer.restart();
+            }
+        } else if (dev.state === ConnectionState.Disconnected) {
+            netOutcomeTimer.stop();
+            osdRoot._lastDisconnectedWifi = isWifi;
+            netDisconnectTimer.restart();
         }
     }
 
@@ -487,23 +614,70 @@ Scope {
         osdRoot._lastConnectivity = c;
         if (!osdRoot._netReady || !osdRoot.networkOsd || prev === -1)
             return;
-        // A dead link already raises its own "disconnected" OSD.
-        if (!hasConnectedDevice())
+        if (c === NetworkConnectivity.Unknown)
             return;
-        if (c === NetworkConnectivity.None) {
-            osdRoot.present("network-off", "No internet", null, 100, 2200);
+        if (!connectedDeviceInfo())
+            return;
+        netOutcomeTimer.stop();
+        showNetworkOutcome(false);
+    }
+
+    // ── Bluetooth ──────────────────────────────────────────────────────
+    property var _btStates: ({})
+    property bool _btReady: false
+
+    Timer {
+        interval: 2500
+        running: true
+        onTriggered: osdRoot._btReady = true
+    }
+
+    Instantiator {
+        model: Bluetooth.devices
+        delegate: Connections {
+            required property var modelData
+            target: modelData
+            Component.onCompleted: osdRoot._btStates[modelData.address || modelData.name || ""] = modelData.connected
+            function onConnectedChanged() {
+                osdRoot.bluetoothDeviceChanged(modelData);
+            }
+        }
+    }
+
+    function isBluetoothAudioDevice(dev) {
+        const ic = String(dev.icon || "").toLowerCase();
+        if (ic === "")
+            return true;
+        return ic.indexOf("audio") !== -1 || ic.indexOf("headset") !== -1 || ic.indexOf("headphone") !== -1 || ic.indexOf("speaker") !== -1;
+    }
+
+    function bluetoothDeviceChanged(dev) {
+        const key = dev.address || dev.name || "";
+        const prev = osdRoot._btStates[key];
+        const now = !!dev.connected;
+        osdRoot._btStates[key] = now;
+        if (!osdRoot._btReady || !osdRoot.bluetoothOsd || prev === now)
+            return;
+        if (!isBluetoothAudioDevice(dev))
+            return;
+        const label = dev.deviceName || dev.name || "Bluetooth device";
+        if (now) {
+            osdRoot.present("headphones-bt", label + " connected", null, 100, 1800);
+        } else {
+            osdRoot.present("headphones-bt", label + " disconnected", null, 100, 1600);
             osdRoot.mutedTint = true;
-        } else if (c === NetworkConnectivity.Portal) {
-            osdRoot.present("network", "Sign in to network", null, 100, 2600);
         }
     }
 
     // ── Battery ───────────────────────────────────────────────────────
     // UPower is DBus signal-driven; the bar widget already loads the service.
     property int _lastBatteryCategory: -1
+    property bool _lastOnBattery: false
     property bool _batInit: false
-    property bool _low10Warned: false
-    property bool _low5Warned: false
+    property bool _lowWarned: false
+    property bool _criticalWarned: false
+    property double _lastPlugInAt: 0
+    property double _lastPlugOutAt: 0
 
     Connections {
         target: UPower.displayDevice
@@ -514,6 +688,18 @@ Scope {
         function onPercentageChanged() {
             osdRoot.batteryChanged();
         }
+    }
+    Connections {
+        target: UPower
+        ignoreUnknownSignals: true
+        function onOnBatteryChanged() {
+            osdRoot.batteryChanged();
+        }
+    }
+    Timer {
+        id: batteryTimer
+        interval: 180
+        onTriggered: osdRoot.evaluateBattery()
     }
 
     function batteryCategory(dev) {
@@ -542,53 +728,97 @@ Scope {
         const pct = Math.max(0, Math.min(100, Math.round(dev.percentage * 100)));
         if (!_batInit) {
             _lastBatteryCategory = cat;
+            _lastOnBattery = UPower.onBattery;
+            _lowWarned = _lastOnBattery && pct < 20;
+            _criticalWarned = _lastOnBattery && pct <= 5;
             _batInit = true;
-            _low10Warned = cat === 2 && pct <= 10;
-            _low5Warned = cat === 2 && pct <= 5;
             return;
         }
-        const changed = cat !== _lastBatteryCategory;
+        batteryTimer.restart();
+    }
+
+    function evaluateBattery() {
+        const dev = UPower.displayDevice;
+        if (!dev || !dev.isLaptopBattery)
+            return;
+        const cat = batteryCategory(dev);
+        const pct = Math.max(0, Math.min(100, Math.round(dev.percentage * 100)));
+        const onBat = UPower.onBattery;
+        if (!_batInit) {
+            _lastBatteryCategory = cat;
+            _lastOnBattery = onBat;
+            _lowWarned = onBat && pct < 20;
+            _criticalWarned = onBat && pct <= 5;
+            _batInit = true;
+            return;
+        }
+        const prevCat = _lastBatteryCategory;
+        const prevOnBat = _lastOnBattery;
         _lastBatteryCategory = cat;
-        if (cat === 1) {
-            _low10Warned = false;
-            _low5Warned = false;
+        _lastOnBattery = onBat;
+        const catChanged = cat !== prevCat;
+        const plugged = prevOnBat && !onBat;
+        const unplugged = !prevOnBat && onBat;
+        const pluggedIn = !onBat || cat === 1 || cat === 3;
+        if (pluggedIn) {
+            _lowWarned = false;
+            _criticalWarned = false;
         }
         if (!batteryOsd)
             return;
-        if (changed && cat === 1)
-            present("battery-charging", "", pct, 100, 1800);
-        else if (changed && cat === 3)
-            present("battery-full", "Fully charged", null, 100, 1800);
-        else if (changed && cat === 4) {
-            present("battery-empty", "Battery empty", null, 100, 2600);
-            urgentTint = true;
-        } else if (cat === 2) {
-            if (!batteryLowWarn(pct) && changed)
-                present("battery", "", pct, 100, 1800);
+        if (unplugged) {
+            _lastPlugOutAt = Date.now();
+            osdRoot.present("battery-unplugged", "On battery " + pct + "%", null, 100, 2000);
+            osdRoot.orangeTint = true;
+            if (pct < 20) {
+                osdRoot.urgentTint = true;
+                _lowWarned = true;
+                _criticalWarned = pct <= 5;
+            }
+            return;
         }
-    }
-
-    function batteryLowWarn(pct) {
-        if (pct <= 5 && !_low5Warned) {
-            _low5Warned = true;
-            present("battery-empty", "Battery critical", pct, 100, 2600);
-            urgentTint = true;
-            return true;
+        if (plugged) {
+            _lastPlugInAt = Date.now();
+            if (cat === 3 || pct >= 100)
+                osdRoot.present("battery-plugged", "Plugged in " + pct + "%", null, 100, 2000);
+            else
+                osdRoot.present("battery-charging", "Charging " + pct + "%", null, 100, 2000);
+            osdRoot.positiveTint = true;
+            return;
         }
-        if (pct <= 10 && !_low10Warned) {
-            _low10Warned = true;
-            present("battery-low", "Low battery", pct, 100, 2600);
-            urgentTint = true;
-            return true;
+        if (cat === 3 && catChanged) {
+            if (!(pct >= 100 && Date.now() - _lastPlugInAt < 5000)) {
+                osdRoot.present("battery-full", "Fully charged", null, 100, 2000);
+                osdRoot.accentTint = true;
+            }
+            return;
         }
-        return false;
-    }
-
-    Timer {
-        interval: 140
-        repeat: true
-        running: osdRoot.opened && osdRoot.connecting && osdRoot.iconKey === "wifi"
-        onTriggered: osdRoot._iconFrame = (osdRoot._iconFrame + 1) % osdRoot._wifiFrames.length
+        if (cat === 4 && catChanged) {
+            osdRoot.present("battery-empty", "Battery empty", null, 100, 2800);
+            osdRoot.urgentTint = true;
+            _lowWarned = true;
+            _criticalWarned = true;
+            return;
+        }
+        if (onBat && pct <= 5 && !_criticalWarned) {
+            _criticalWarned = true;
+            _lowWarned = true;
+            osdRoot.present("battery-empty", "Battery critical " + pct + "%", null, 100, 2800);
+            osdRoot.urgentTint = true;
+            return;
+        }
+        if (onBat && pct < 20 && !_lowWarned) {
+            _lowWarned = true;
+            osdRoot.present("battery-low", "Low battery " + pct + "%", null, 100, 2600);
+            osdRoot.urgentTint = true;
+            return;
+        }
+        if (cat === 2 && catChanged && onBat && Date.now() - _lastPlugOutAt > 5000) {
+            osdRoot.present("battery-unplugged", "On battery " + pct + "%", null, 100, 2000);
+            osdRoot.orangeTint = true;
+            if (pct < 20)
+                osdRoot.urgentTint = true;
+        }
     }
     Timer {
         id: hideTimer
@@ -653,7 +883,20 @@ Scope {
         function battery(level: string): string {
             const dev = UPower.displayDevice;
             const pct = level !== "" ? osdRoot.toInt(level) : (dev ? Math.round(dev.percentage * 100) : 0);
-            osdRoot.present(dev && osdRoot.batteryCategory(dev) === 1 ? "battery-charging" : "battery", "", pct, 100, 1800);
+            const cat = dev ? osdRoot.batteryCategory(dev) : -1;
+            if (cat === 1) {
+                osdRoot.present("battery-charging", "Charging " + pct + "%", null, 100, 1800);
+                osdRoot.positiveTint = true;
+            } else if (cat === 3) {
+                osdRoot.present("battery-full", "Fully charged", null, 100, 1800);
+                osdRoot.accentTint = true;
+            } else {
+                const low = pct < 20 && (UPower.onBattery || cat === 2 || cat === 4);
+                osdRoot.present(low ? "battery-low" : "battery", low ? "Low " + pct + "%" : pct + "%", null, 100, 1800);
+                osdRoot.orangeTint = true;
+                if (low)
+                    osdRoot.urgentTint = true;
+            }
             return "ok";
         }
     }
@@ -704,8 +947,8 @@ Scope {
                         spacing: 16
 
                         Text {
-                            text: osdRoot.connecting && osdRoot.iconKey === "wifi" ? osdRoot._wifiFrames[osdRoot._iconFrame] : osdRoot.icon
-                            color: osdRoot.urgentTint ? Theme.urgent : osdRoot.mutedTint ? Qt.alpha(Theme.fg, 0.45) : Theme.fg
+                            text: osdRoot.icon
+                            color: osdRoot._fgColor
                             font.family: Theme.nerdFont
                             font.pixelSize: 28
                             width: 36
@@ -734,7 +977,7 @@ Scope {
                                     return parent.width * (osdRoot.value / osdRoot.maxValue);
                                 }
                                 radius: 3
-                                color: osdRoot.urgentTint ? Theme.urgent : osdRoot.mutedTint ? Qt.alpha(Theme.fg, 0.45) : Theme.fg
+                                color: osdRoot._barColor
                                 Behavior on width {
                                     enabled: osdRoot.opened
                                     NumberAnimation {
@@ -763,7 +1006,7 @@ Scope {
                         Text {
                             visible: osdRoot.message !== "" && osdRoot.hasProgress
                             text: osdRoot.message
-                            color: osdRoot.urgentTint ? Theme.urgent : osdRoot.mutedTint ? Qt.alpha(Theme.fg, 0.60) : Theme.fg
+                            color: Theme.fg
                             font.family: Theme.monoFont
                             font.pixelSize: 15
                             font.bold: true
@@ -775,7 +1018,7 @@ Scope {
                         Text {
                             visible: osdRoot.message !== "" && !osdRoot.hasProgress
                             text: osdRoot.message
-                            color: osdRoot.urgentTint ? Theme.urgent : Theme.fg
+                            color: Theme.fg
                             font.family: Theme.monoFont
                             font.pixelSize: 13
                             font.bold: true
