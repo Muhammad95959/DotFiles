@@ -43,25 +43,25 @@ Scope {
             w: 800,
             h: 450,
             hint: "g",
-            key: Qt.Key_H
+            key: Qt.Key_G
         },
         {
             w: 640,
             h: 360,
             hint: "h",
-            key: Qt.Key_J
+            key: Qt.Key_H
         },
         {
             w: 480,
             h: 270,
             hint: "j",
-            key: Qt.Key_K
+            key: Qt.Key_J
         },
         {
             w: 320,
             h: 180,
             hint: "k",
-            key: Qt.Key_Semicolon
+            key: Qt.Key_K
         }
     ]
 
