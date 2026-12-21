@@ -504,10 +504,6 @@ desc = "Cd to ~/Scripts"
 on   = [ "g", "h", "t" ]
 run  = "cd ~/DotFiles"
 desc = "Cd to ~/DotFiles"
-[[mgr.prepend_keymap]]
-on   = [ "g", "m" ]
-run  = "cd /run/media/muhammad"
-desc = "Cd to /run/media/muhammad"
 
 ### relative-motions plugin
 [[mgr.prepend_keymap]]
