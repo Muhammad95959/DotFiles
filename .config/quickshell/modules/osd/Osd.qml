@@ -779,11 +779,13 @@ Scope {
         }
         if (plugged) {
             _lastPlugInAt = Date.now();
-            if (cat === 3 || pct >= 100)
-                osdRoot.present("battery-plugged", "Plugged in " + pct + "%", null, 100, 2000);
-            else
+            if (cat === 3 || pct >= 100) {
+                osdRoot.present("battery-full", "Fully charged", null, 100, 2000);
+                osdRoot.accentTint = true;
+            } else {
                 osdRoot.present("battery-charging", "Charging " + pct + "%", null, 100, 2000);
-            osdRoot.positiveTint = true;
+                osdRoot.positiveTint = true;
+            }
             return;
         }
         if (cat === 3 && catChanged) {
