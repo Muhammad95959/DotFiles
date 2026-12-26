@@ -12,7 +12,7 @@ Row {
 
     readonly property string kind: {
         const c = BarState.networkConnectivity;
-        const noInternet = c === NetworkConnectivity.Limited || c === NetworkConnectivity.None;
+        const noInternet = c === NetworkConnectivity.None;
         if (BarState.wifiConnected) {
             if (noInternet)
                 return "alert";

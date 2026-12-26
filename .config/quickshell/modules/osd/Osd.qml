@@ -559,7 +559,7 @@ Scope {
         const c = Networking.connectivity;
         if (c === NetworkConnectivity.Full) {
             showNetworkFull(info);
-        } else if (c === NetworkConnectivity.Limited || c === NetworkConnectivity.None) {
+        } else if (c === NetworkConnectivity.None) {
             osdRoot.present("wifi-alert", "No internet", null, 100, 2200);
             osdRoot.mutedTint = true;
         } else if (c === NetworkConnectivity.Portal) {
