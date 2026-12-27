@@ -1043,6 +1043,8 @@ local init_state = ya.sync(function(self)
 	self.status_level = "info"
 	self.status_ts = 0
 	self.detail = ""
+	self.detail_version = 0
+	self.detail_with_df = true
 	self.sig = ""
 	if not self.children then
 		self.children = Modal:children_add(self, 10)
@@ -1187,6 +1189,15 @@ local set_detail = ya.sync(function(self, text)
 	end
 	self.detail = text
 	ui.render()
+end)
+
+local request_detail = ya.sync(function(self, with_df)
+	self.detail_version = (self.detail_version or 0) + 1
+	self.detail_with_df = with_df ~= false
+end)
+
+local detail_request = ya.sync(function(self)
+	return self.detail_version or 0, self.detail_with_df ~= false
 end)
 
 local M = {
@@ -1771,12 +1782,7 @@ local function eject_item(item)
 	return true
 end
 
-local function refresh_detail(with_df)
-	local item = active_item()
-	if not item then
-		set_detail("")
-		return
-	end
+local function build_detail(item, with_df)
 	local text = item_detail_base(item)
 	if with_df then
 		local free = df_detail(item)
@@ -1784,7 +1790,11 @@ local function refresh_detail(with_df)
 			text = text ~= "" and (text .. " | " .. free) or free
 		end
 	end
-	set_detail(text)
+	return text
+end
+
+local function refresh_detail(with_df)
+	request_detail(with_df)
 end
 
 local function refresh_data(select_key, quiet)
@@ -2644,9 +2654,22 @@ function M:entry(job)
 	end
 	init_state()
 
-	local session = { closed = false, busy = false, ready = false }
+	local session = { closed = false, busy = false, data_seq = 0 }
 	local navigate_to
 	local open_tab
+	local data_mutations = {
+		refresh = true,
+		internal = true,
+		add = true,
+		browse = true,
+		mount = true,
+		unmount = true,
+		eject = true,
+		lock = true,
+		go = true,
+		tab = true,
+		forget = true,
+	}
 
 	local function handle(run)
 		if run == "quit" then
@@ -2783,25 +2806,55 @@ function M:entry(job)
 			local idx = ya.which { cands = self.keys, silent = true }
 			local cand = idx and self.keys[idx]
 			if cand then
-				if not session.ready and cand.run ~= "quit" then
-					-- Consume keys while the initial refresh is still running.
+				if data_mutations[cand.run] then
+					session.data_seq = session.data_seq + 1
+				end
+				session.busy = true
+				local ok, err = pcall(handle, cand.run)
+				session.busy = false
+				if not ok then
+					fail(tostring(err))
+				end
+			end
+		end
+	end
+
+	local detail_done = -1
+	local function detail_worker()
+		while not session.closed do
+			local version, with_df = detail_request()
+			if version ~= detail_done then
+				local item = active_item()
+				if not item then
+					set_detail("")
+					detail_done = version
 				else
-					session.busy = true
-					local ok, err = pcall(handle, cand.run)
-					session.busy = false
-					if not ok then
-						fail(tostring(err))
+					local key = item.key or item.config_url or item.name or ""
+					local text = build_detail(item, with_df)
+					if not session.closed then
+						local cur = active_item()
+						local cur_key = cur and (cur.key or cur.config_url or cur.name or "")
+						if detail_request() == version and cur_key == key then
+							set_detail(text)
+							detail_done = version
+						end
 					end
 				end
+			else
+				ya.sleep(0.05)
 			end
 		end
 	end
 
 	local function poller()
 		if not session.closed then
-			local cur = active_item()
-			refresh_data(cur and cur.key or nil)
-			session.ready = true
+			local seq = session.data_seq
+			local items = collect(get_show_internal())
+			if not session.closed and seq == session.data_seq then
+				local cur = active_item()
+				update_items(items, cur and cur.key or nil)
+				refresh_detail(true)
+			end
 		end
 		local ticks = 0
 		local cycles = 0
@@ -2829,7 +2882,7 @@ function M:entry(job)
 		end
 	end
 
-	ya.join(consumer, poller)
+	ya.join(consumer, poller, detail_worker)
 	toggle_ui()
 	if open_tab then
 		ya.emit("tab_create", { open_tab })
