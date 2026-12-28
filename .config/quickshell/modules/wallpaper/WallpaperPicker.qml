@@ -590,7 +590,7 @@ Scope {
                                     height: grid.cellHeight - (root.liveMode ? 8 : 8)
                                     radius: root.liveMode ? Theme.radiusSm : Theme.radiusMd
                                     color: isSelected ? Theme.surfaceHover : Theme.surface
-                                    border.color: isSelected ? Qt.alpha(Theme.fg, 0.33) : Theme.border
+                                    border.color: isSelected ? (isActive ? Qt.alpha(Theme.accent, 0.5) : Qt.alpha(Theme.fg, 0.33)) : Theme.border
                                     border.width: 1
                                     clip: true
 
@@ -690,7 +690,7 @@ Scope {
                                             topRightRadius: 0
                                             bottomLeftRadius: Theme.radiusMd
                                             bottomRightRadius: Theme.radiusMd
-                                            color: del.isSelected ? Theme.fg : Theme.bg
+                                            color: del.isSelected ? (del.isActive ? Theme.accent : Theme.fg) : Theme.bg
                                             opacity: del.isSelected ? 0.92 : 0.78
                                             clip: true
                                             Text {
