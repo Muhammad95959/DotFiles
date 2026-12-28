@@ -4,7 +4,7 @@ set -u
 
 export PATH="$HOME/.android/Sdk/cmdline-tools/latest/bin:$HOME/.android/bin:$HOME/.local/bin:$HOME/.android/Sdk/platform-tools:$HOME/Android/Sdk/platform-tools:/usr/local/bin:/usr/bin:/bin:$PATH"
 
-VERSIONS=(16 15 14 13 12 10 9 8)
+VERSIONS=(16 15 14 13 12 11 10 9 8)
 NAME_PREFIX="redroid"
 BASE_PORT=5500
 STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/quickshell/redroid"

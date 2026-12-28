@@ -62,6 +62,10 @@ Scope {
             name: "Android 12.0"
         },
         {
+            version: 11,
+            name: "Android 11.0"
+        },
+        {
             version: 10,
             name: "Android 10.0"
         },
@@ -666,8 +670,8 @@ Scope {
         selectedIndex = 0
     readonly property int rowH: 42
     readonly property int rowGap: 6
-    // 10 rows per page; the panel keeps a 4:5 aspect.
-    readonly property int rowsVisible: 10
+    // 11 rows per page; the panel keeps a 4:5 aspect.
+    readonly property int rowsVisible: 11
     readonly property real aspect: 4 / 5
     // Every stage uses the same viewport so the panel never changes size.
     readonly property int listHeight: rowsVisible * rowH + (rowsVisible - 1) * rowGap
