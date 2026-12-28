@@ -59,9 +59,7 @@ Scope {
             // events while dragging or resizing windows. Workspace moves arrive
             // as movewindowv2 and still tick.
             const n = event.name;
-            if (n === "windowtitle" || n === "windowtitlev2" || n === "activewindowv2"
-                || n === "movewindow" || n === "resizewindow"
-                || n === "openlayer" || n === "closelayer")
+            if (n === "windowtitle" || n === "windowtitlev2" || n === "activewindowv2" || n === "movewindow" || n === "resizewindow" || n === "openlayer" || n === "closelayer")
                 return;
             barState._hyprTick++;
             if (event.name === "submap") {
@@ -375,7 +373,7 @@ Scope {
         command: ["sh", "-c", "notify-send -t " + barState.bilalNotifyDurationMs + " \"$(" + barState.bilalScriptPath + " -a 2>/dev/null)\""]
     }
     function notifyBilal() {
-        bilalNotifyProc.running = true
+        bilalNotifyProc.running = true;
     }
 
     // ── Redroid ────────────────────────────────────────────────────────

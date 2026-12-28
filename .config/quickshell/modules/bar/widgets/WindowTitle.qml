@@ -10,9 +10,9 @@ Row {
     property var monitor: null
     property int maxWidth: 260
     property var rewrites: ({
-        "brave-hnpfjngllnobngcgfapefoaidbinmjnm-Default": "whatsapp-web",
-        "brave-translate.google.com.eg__-Default": "brave-translate"
-    })
+            "brave-hnpfjngllnobngcgfapefoaidbinmjnm-Default": "whatsapp-web",
+            "brave-translate.google.com.eg__-Default": "brave-translate"
+        })
 
     spacing: 0
     anchors.verticalCenter: parent.verticalCenter

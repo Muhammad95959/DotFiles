@@ -5,7 +5,7 @@ import "../../common"
 
 Row {
     id: root
-    signal powerRequested()
+    signal powerRequested
 
     spacing: 0
     anchors.verticalCenter: parent.verticalCenter

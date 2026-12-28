@@ -538,10 +538,16 @@ Scope {
                 continue;
             if (d.type === DeviceType.Wifi) {
                 const name = networkDeviceName(d);
-                return { wired: false, label: name !== "" ? name : "Wi-Fi" };
+                return {
+                    wired: false,
+                    label: name !== "" ? name : "Wi-Fi"
+                };
             }
             if (d.type === DeviceType.Wired)
-                return { wired: true, label: "Ethernet" };
+                return {
+                    wired: true,
+                    label: "Ethernet"
+                };
         }
         return null;
     }

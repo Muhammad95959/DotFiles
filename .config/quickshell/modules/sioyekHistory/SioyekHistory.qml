@@ -57,37 +57,7 @@ Scope {
 
     Process {
         id: proc
-        command: ["python3", "-c", [
-            "import json, os, sqlite3",
-            "data = os.path.join(os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share'), 'sioyek')",
-            "shared = os.path.join(data, 'shared.db')",
-            "local = os.path.join(data, 'local.db')",
-            "def rows(db, sql):",
-            "    try:",
-            "        con = sqlite3.connect('file:' + db + '?mode=ro', uri=True, timeout=1)",
-            "        try:",
-            "            return con.execute(sql).fetchall()",
-            "        finally:",
-            "            con.close()",
-            "    except Exception:",
-            "        return []",
-            "paths = {}",
-            "for p, h in rows(local, 'SELECT path, hash FROM document_hash'):",
-            "    if p and h:",
-            "        paths[h] = p",
-            "out, seen = [], set()",
-            "for raw, _ in rows(shared, 'SELECT path, last_access_time FROM opened_books ORDER BY last_access_time DESC, id DESC'):",
-            "    if not raw:",
-            "        continue",
-            "    path = os.path.expanduser(paths.get(raw, raw))",
-            "    if path in seen or not os.path.exists(path):",
-            "        continue",
-            "    seen.add(path)",
-            "    out.append(path)",
-            "    if len(out) >= 1000:",
-            "        break",
-            "print(json.dumps(out))"
-        ].join("\n")]
+        command: ["python3", "-c", ["import json, os, sqlite3", "data = os.path.join(os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share'), 'sioyek')", "shared = os.path.join(data, 'shared.db')", "local = os.path.join(data, 'local.db')", "def rows(db, sql):", "    try:", "        con = sqlite3.connect('file:' + db + '?mode=ro', uri=True, timeout=1)", "        try:", "            return con.execute(sql).fetchall()", "        finally:", "            con.close()", "    except Exception:", "        return []", "paths = {}", "for p, h in rows(local, 'SELECT path, hash FROM document_hash'):", "    if p and h:", "        paths[h] = p", "out, seen = [], set()", "for raw, _ in rows(shared, 'SELECT path, last_access_time FROM opened_books ORDER BY last_access_time DESC, id DESC'):", "    if not raw:", "        continue", "    path = os.path.expanduser(paths.get(raw, raw))", "    if path in seen or not os.path.exists(path):", "        continue", "    seen.add(path)", "    out.append(path)", "    if len(out) >= 1000:", "        break", "print(json.dumps(out))"].join("\n")]
         stdout: StdioCollector {
             waitForEnd: true
             onStreamFinished: {

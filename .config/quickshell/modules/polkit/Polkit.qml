@@ -65,39 +65,6 @@ Scope {
                 namespace: "quickshell-polkit"
                 dismissOnClick: false
 
-                component ActionButton: Rectangle {
-                    id: button
-                    property string label: ""
-                    property bool primary: false
-                    property bool available: true
-                    signal clicked
-
-                    implicitWidth: primary ? 118 : 96
-                    implicitHeight: 36
-                    radius: Theme.radiusMd
-                    color: primary ? (area.containsMouse && available ? Qt.lighter(Theme.accent, 1.08) : Theme.accent) : (area.containsMouse ? Theme.surfaceHover : Theme.surface)
-                    border.width: 1
-                    border.color: primary ? Theme.accent : Theme.border
-                    opacity: primary && !available ? 0.45 : 1
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: button.label
-                        color: button.primary ? Theme.bg : Theme.fg
-                        font.family: Theme.monoFont
-                        font.pixelSize: 12
-                        font.bold: button.primary
-                    }
-                    MouseArea {
-                        id: area
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        enabled: button.available
-                        cursorShape: button.available ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: button.clicked()
-                    }
-                }
-
                 Rectangle {
                     id: card
                     anchors.centerIn: parent
@@ -278,9 +245,7 @@ Scope {
                                     delegate: Rectangle {
                                         id: identityRow
                                         required property var modelData
-                                        readonly property bool selected: !!root.flow && !!root.flow.selectedIdentity
-                                            && root.flow.selectedIdentity.id === modelData.id
-                                            && root.flow.selectedIdentity.isGroup === modelData.isGroup
+                                        readonly property bool selected: !!root.flow && !!root.flow.selectedIdentity && root.flow.selectedIdentity.id === modelData.id && root.flow.selectedIdentity.isGroup === modelData.isGroup
 
                                         width: identitiesList.width
                                         height: 34
@@ -396,6 +361,39 @@ Scope {
                     }
                 }
             }
+        }
+    }
+
+    component ActionButton: Rectangle {
+        id: button
+        property string label: ""
+        property bool primary: false
+        property bool available: true
+        signal clicked
+
+        implicitWidth: primary ? 118 : 96
+        implicitHeight: 36
+        radius: Theme.radiusMd
+        color: primary ? (area.containsMouse && available ? Qt.lighter(Theme.accent, 1.08) : Theme.accent) : (area.containsMouse ? Theme.surfaceHover : Theme.surface)
+        border.width: 1
+        border.color: primary ? Theme.accent : Theme.border
+        opacity: primary && !available ? 0.45 : 1
+
+        Text {
+            anchors.centerIn: parent
+            text: button.label
+            color: button.primary ? Theme.bg : Theme.fg
+            font.family: Theme.monoFont
+            font.pixelSize: 12
+            font.bold: button.primary
+        }
+        MouseArea {
+            id: area
+            anchors.fill: parent
+            hoverEnabled: true
+            enabled: button.available
+            cursorShape: button.available ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onClicked: button.clicked()
         }
     }
 }

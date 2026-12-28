@@ -24,6 +24,11 @@ Scope {
         pendingKind = "version";
         pendingVersion = -1;
         pendingAvd = "";
+        pendingConfirmKey = "";
+        flowFromStage = "";
+        flowReturnIndex = 0;
+        flowReturnQuery = "";
+        hints.reset();
         visible = true;
         refresh();
         statusTimer.restart();
@@ -154,6 +159,10 @@ Scope {
     property string pendingKind: "version"
     property int pendingVersion: -1
     property string pendingAvd: ""
+    property string pendingConfirmKey: ""
+    property string flowFromStage: ""
+    property int flowReturnIndex: 0
+    property string flowReturnQuery: ""
     readonly property bool pendingWaydroid: pendingKind === "waydroid"
     readonly property bool pendingEmu: pendingKind === "emu"
     readonly property var defaultSize: ({
@@ -243,6 +252,8 @@ Scope {
                 label: a.label,
                 subtitle: a.subtitle || "",
                 icon: a.icon,
+                hint: a.hint || "",
+                at: a.at,
                 disabled: (a.when === "running" && !running) || (a.when === "stopped" && running) || (a.needsPresets && !resizable)
             };
         });
@@ -270,66 +281,78 @@ Scope {
                 label: running ? "Open" : "Start & open",
                 subtitle: running ? "" : sizeLabel(sizeFor(pendingVersion)),
                 icon: running ? "󰖯" : "󰐥",
+                hint: "o",
                 when: "any"
             },
             {
                 key: running ? "resize" : "start-size",
                 label: running ? "Resize screen…" : "Start with size…",
                 icon: "󰍹",
+                hint: "z",
                 when: "any"
             },
             {
                 key: "screenshot",
                 label: "Screenshot",
                 icon: "󰄀",
+                hint: "t",
                 when: "running"
             },
             {
                 key: "restart",
                 label: "Restart",
                 icon: "󰑓",
+                hint: "r",
                 when: "running"
             },
             {
                 key: "stop",
                 label: "Stop",
                 icon: "󰓛",
+                hint: "s",
                 when: "running"
             },
             {
                 key: "kill",
                 label: "Force kill",
                 icon: "󰚌",
+                hint: "k",
                 when: "running"
             },
             {
                 key: "logs",
                 label: "Follow logs",
                 icon: "󰈙",
+                hint: "l",
+                at: 7,
                 when: "any"
             },
             {
                 key: "shell",
                 label: "Shell",
                 icon: "󰆍",
+                hint: "h",
                 when: "running"
             },
             {
                 key: "copy",
                 label: "Copy ADB address",
                 icon: "󰅇",
+                hint: "y",
                 when: "running"
             },
             {
                 key: "doctor",
                 label: "Diagnostics report",
                 icon: "󰒓",
+                hint: "d",
                 when: "any"
             },
             {
                 key: "clear",
                 label: "Clear data (danger)",
                 icon: "󰃢",
+                hint: "c",
                 when: "any"
             }
         ], running, true);
@@ -342,48 +365,57 @@ Scope {
                 key: running ? "open" : "start",
                 label: running ? "Open UI" : "Start & open",
                 icon: running ? "󰖯" : "󰐥",
+                hint: "o",
                 when: "any"
             },
             {
                 key: "screenshot",
                 label: "Screenshot",
                 icon: "󰄀",
+                hint: "t",
                 when: "running"
             },
             {
                 key: "restart",
                 label: "Restart",
                 icon: "󰑓",
+                hint: "r",
                 when: "running"
             },
             {
                 key: "stop",
                 label: "Stop",
                 icon: "󰓛",
+                hint: "s",
                 when: "running"
             },
             {
                 key: "logs",
                 label: "Follow logs",
                 icon: "󰈙",
+                hint: "l",
+                at: 7,
                 when: "any"
             },
             {
                 key: "shell",
                 label: "Shell",
                 icon: "󰆍",
+                hint: "h",
                 when: "running"
             },
             {
                 key: "copy",
                 label: "Copy ADB address",
                 icon: "󰅇",
+                hint: "y",
                 when: "running"
             },
             {
                 key: "doctor",
                 label: "Diagnostics report",
                 icon: "󰒓",
+                hint: "d",
                 when: "any"
             }
         ], running, true);
@@ -397,12 +429,14 @@ Scope {
                 key: running ? "open" : "start",
                 label: running ? "Focus window" : "Start & open",
                 icon: running ? "󰖯" : "󰐥",
+                hint: "o",
                 when: "any"
             },
             {
                 key: "cold",
                 label: "Cold boot",
                 icon: "󰜉",
+                hint: "b",
                 when: "stopped"
             },
             {
@@ -410,6 +444,7 @@ Scope {
                 label: "Resize display…",
                 subtitle: "live adaptive AVD presets",
                 icon: "󰍹",
+                hint: "z",
                 when: "running",
                 needsPresets: true
             },
@@ -417,48 +452,57 @@ Scope {
                 key: "screenshot",
                 label: "Screenshot",
                 icon: "󰄀",
+                hint: "t",
                 when: "running"
             },
             {
                 key: "restart",
                 label: "Restart",
                 icon: "󰑓",
+                hint: "r",
                 when: "running"
             },
             {
                 key: "stop",
                 label: "Stop",
                 icon: "󰓛",
+                hint: "s",
                 when: "running"
             },
             {
                 key: "kill",
                 label: "Force kill",
                 icon: "󰚌",
+                hint: "k",
                 when: "running"
             },
             {
                 key: "logs",
                 label: "Follow logs",
                 icon: "󰈙",
+                hint: "l",
+                at: 7,
                 when: "any"
             },
             {
                 key: "shell",
                 label: "Shell",
                 icon: "󰆍",
+                hint: "h",
                 when: "running"
             },
             {
                 key: "copy",
                 label: "Copy ADB serial",
                 icon: "󰅇",
+                hint: "y",
                 when: "running"
             },
             {
                 key: "doctor",
                 label: "Diagnostics report",
                 icon: "󰒓",
+                hint: "d",
                 when: "any"
             }
         ], running, resizable);
@@ -466,18 +510,23 @@ Scope {
 
     readonly property var deviceActions: pendingWaydroid ? waydroidActions : (pendingEmu ? emulatorActions : redroidActions)
 
-    readonly property var confirmOptions: [
-        {
-            key: "yes",
-            label: "Yes, delete container and data",
-            icon: "󰃢"
-        },
-        {
-            key: "no",
-            label: "Cancel",
-            icon: "󰅖"
-        }
-    ]
+    readonly property var confirmOptions: {
+        const kill = pendingConfirmKey === "kill";
+        return [
+            {
+                key: "yes",
+                label: kill ? "Yes, force kill now" : "Yes, delete container and data",
+                icon: kill ? "󰚌" : "󰃢",
+                hint: "y"
+            },
+            {
+                key: "no",
+                label: "Cancel",
+                icon: "󰅖",
+                hint: "c"
+            }
+        ];
+    }
 
     function parseSizeStr(s) {
         const m = /^(\d{2,4})x(\d{2,4})@(\d{2,3})$/.exec(String(s || "").trim());
@@ -593,7 +642,8 @@ Scope {
                 density: current.density,
                 title: (saved ? "Last used" : "Default") + " — " + current.width + "×" + current.height,
                 subtitle: current.density + " dpi" + (saved ? " • what " + nameFor(pendingVersion) + " ran with" : " • first-run default"),
-                icon: "󰄬"
+                icon: "󰄬",
+                hint: saved ? "l" : "f"
             });
             if (running && sizeMode === "resize")
                 out.push({
@@ -601,7 +651,8 @@ Scope {
                     key: "reset",
                     title: "Container default",
                     subtitle: "wm size reset • native resolution",
-                    icon: "󰑓"
+                    icon: "󰑓",
+                    hint: "d"
                 });
 
             for (let i = 0; i < sizeOptions.length; i++) {
@@ -629,7 +680,8 @@ Scope {
                     custom: parsed,
                     title: parsed ? "Custom — " + parsed.width + "×" + parsed.height : "Custom size…",
                     subtitle: parsed ? parsed.density + " dpi" : "type 1440x3200@560 in the search field",
-                    icon: "󰌷"
+                    icon: "󰌷",
+                    hint: "c"
                 });
             }
         } else if (stage === "actions") {
@@ -644,6 +696,8 @@ Scope {
                     title: a.label,
                     subtitle: a.subtitle || "",
                     icon: a.icon,
+                    hint: a.hint,
+                    at: a.at,
                     disabled: a.disabled
                 });
             }
@@ -657,7 +711,9 @@ Scope {
                     key: c.key,
                     title: c.label,
                     subtitle: "",
-                    icon: c.icon
+                    icon: c.icon,
+                    hint: c.hint,
+                    at: c.at
                 });
             }
         }
@@ -695,7 +751,7 @@ Scope {
         if (stage === "sizes" || stage === "presets")
             return "󰍹";
         if (stage === "confirm")
-            return "󰃢";
+            return pendingConfirmKey === "kill" ? "󰚌" : "󰃢";
         return "󰀲";
     }
 
@@ -709,7 +765,7 @@ Scope {
         if (stage === "actions")
             return pendingName;
         if (stage === "confirm")
-            return "Clear " + nameFor(pendingVersion) + " data?";
+            return pendingConfirmKey === "kill" ? "Force kill " + pendingName + "?" : "Clear " + nameFor(pendingVersion) + " data?";
         return "Redroid";
     }
 
@@ -728,7 +784,7 @@ Scope {
             return "localhost:" + portFor(pendingVersion) + " • " + (versionStates[String(pendingVersion)] || "stopped");
         }
         if (stage === "confirm")
-            return "this deletes the container and its data volume";
+            return pendingConfirmKey === "kill" ? "unsaved state will be lost" : "this deletes the container and its data volume";
         return "";
     }
 
@@ -912,7 +968,8 @@ Scope {
             return;
         if (s.key === "reset") {
             runV("size-reset", pendingVersion);
-            close();
+            if (!returnToOrigin())
+                close();
             return;
         }
         let size = s;
@@ -922,53 +979,67 @@ Scope {
                 return;
         }
         runV(sizeMode === "resize" ? "resize" : "start", pendingVersion, size);
-        close();
+        if (!returnToOrigin())
+            close();
     }
 
-    function chooseAction(idx) {
-        const list = currentModel;
-        if (idx < 0 || idx >= list.length)
-            return;
-        const a = list[idx];
-        if (a.disabled)
+    function executeAction(a, keepOpen) {
+        if (!a || a.disabled)
             return;
         if (pendingVersion < 0 && !pendingWaydroid && !pendingEmu)
             return;
+        if (a.key === "clear" || a.key === "kill") {
+            rememberOrigin();
+            pendingConfirmKey = a.key;
+            enterStage("confirm");
+            selectedIndex = 1;
+            return;
+        }
         if (pendingWaydroid) {
             runWaydroid(a.key);
-            close();
+            if (!keepOpen)
+                close();
             return;
         }
         if (pendingEmu) {
-            if (a.key === "resize")
+            if (a.key === "resize") {
+                rememberOrigin();
                 enterStage("presets");
-            else {
+            } else {
                 runEmu(a.key);
-                close();
+                if (!keepOpen)
+                    close();
             }
             return;
         }
         if (a.key === "start-size") {
+            rememberOrigin();
             sizeMode = "start";
             enterStage("sizes");
             return;
         }
         if (a.key === "resize") {
+            rememberOrigin();
             sizeMode = "resize";
             enterStage("sizes");
             return;
         }
         if (a.key === "start") {
             runV("start", pendingVersion, sizeFor(pendingVersion));
-            close();
-            return;
-        }
-        if (a.key === "clear") {
-            enterStage("confirm");
+            if (!keepOpen)
+                close();
             return;
         }
         runV(a.key, pendingVersion);
-        close();
+        if (!keepOpen)
+            close();
+    }
+
+    function chooseAction(idx) {
+        const list = currentModel;
+        if (idx < 0 || idx >= list.length)
+            return;
+        executeAction(list[idx], false);
     }
 
     function choosePreset(idx) {
@@ -979,19 +1050,58 @@ Scope {
         if (p.kind !== "preset")
             return;
         runEmu("resize", p.index);
-        close();
+        if (!returnToOrigin())
+            close();
+    }
+
+    function applyConfirm(option) {
+        if (!option)
+            return;
+        if (option.key === "yes") {
+            if (pendingConfirmKey === "kill") {
+                if (pendingEmu)
+                    runEmu("kill");
+                else if (pendingVersion >= 0)
+                    runV("kill", pendingVersion);
+            } else if (pendingConfirmKey === "clear" && pendingVersion >= 0) {
+                runV("clear", pendingVersion);
+            }
+            if (!returnToOrigin())
+                close();
+        } else {
+            onBack();
+        }
+    }
+
+    function rememberOrigin() {
+        flowFromStage = stage;
+        flowReturnIndex = selectedIndex;
+        flowReturnQuery = query;
+    }
+
+    function returnToOrigin() {
+        if (flowFromStage !== "versions")
+            return false;
+        const idx = flowReturnIndex;
+        const q = flowReturnQuery;
+        flowFromStage = "";
+        stage = "versions";
+        query = q;
+        selectedIndex = Math.max(0, Math.min(idx, Math.max(0, currentModel.length - 1)));
+        return true;
+    }
+
+    function leaveConfirm() {
+        pendingConfirmKey = "";
+        if (!returnToOrigin())
+            enterStage("actions");
     }
 
     function chooseConfirm(idx) {
         const list = currentModel;
         if (idx < 0 || idx >= list.length)
             return;
-        if (list[idx].key === "yes") {
-            runV("clear", pendingVersion);
-            close();
-        } else {
-            onBack();
-        }
+        applyConfirm(list[idx]);
     }
 
     function onAccepted() {
@@ -1010,7 +1120,77 @@ Scope {
     function onBack() {
         if (stage === "versions")
             return close();
+        if (stage === "confirm") {
+            leaveConfirm();
+            return;
+        }
+        if (stage === "sizes" || stage === "presets") {
+            if (returnToOrigin())
+                return;
+        }
         enterStage(stage === "actions" ? "versions" : "actions");
+    }
+
+    function setPendingTarget(e) {
+        if (e.kind === "waydroid") {
+            pendingKind = "waydroid";
+            pendingVersion = -1;
+            pendingAvd = "";
+        } else if (e.kind === "emulator") {
+            pendingKind = "emu";
+            pendingVersion = -1;
+            pendingAvd = e.avd || "";
+        } else {
+            pendingKind = "version";
+            pendingVersion = e.version;
+            pendingAvd = "";
+        }
+    }
+
+    function runAltAction(event) {
+        if (!event || !(event.modifiers & Qt.AltModifier))
+            return false;
+        if (stage === "versions") {
+            const list = currentModel;
+            const e = list[selectedIndex];
+            if (!e || e.disabled)
+                return false;
+            const pk = pendingKind;
+            const pv = pendingVersion;
+            const pa = pendingAvd;
+            setPendingTarget(e);
+            const hit = hints.find(event, deviceActions);
+            if (!hit || hit.disabled) {
+                pendingKind = pk;
+                pendingVersion = pv;
+                pendingAvd = pa;
+                return !!hit;
+            }
+            executeAction(hit, true);
+            return true;
+        }
+        if (stage === "actions") {
+            const hit = hints.find(event, deviceActions);
+            if (!hit)
+                return false;
+            executeAction(hit, false);
+            return true;
+        }
+        if (stage === "confirm") {
+            const hit = hints.find(event, confirmOptions);
+            if (!hit)
+                return false;
+            applyConfirm(hit);
+            return true;
+        }
+        if (stage === "sizes") {
+            const hit = hints.find(event, currentModel);
+            if (!hit)
+                return false;
+            chooseSize(currentModel.indexOf(hit));
+            return true;
+        }
+        return false;
     }
 
     function openVersion(vstr) {
@@ -1026,6 +1206,10 @@ Scope {
         if (isEmu)
             return selectTarget("emu", -1, s.replace(/^emu[: ]\s*/i, ""));
         selectTarget("version", v, "");
+    }
+
+    Hints {
+        id: hints
     }
 
     LazyLoader {
@@ -1085,11 +1269,16 @@ Scope {
                             onCleared: root.query = ""
                             onAccepted: root.onAccepted()
                             onKeyPressed: event => {
+                                hints.press(event);
                                 if (event.key === Qt.Key_Escape) {
                                     if (root.stage === "versions")
                                         root.close();
                                     else
                                         root.onBack();
+                                    event.accepted = true;
+                                    return;
+                                }
+                                if (root.runAltAction(event)) {
                                     event.accepted = true;
                                     return;
                                 }
@@ -1099,6 +1288,7 @@ Scope {
                                     event.accepted = true;
                                 }
                             }
+                            onKeyReleased: event => hints.release(event)
                             Connections {
                                 target: root
                                 function onQueryChanged() {
@@ -1117,12 +1307,15 @@ Scope {
                             boundsBehavior: Flickable.StopAtBounds
                             spacing: root.rowGap
                             model: root.currentModel
-                            currentIndex: root.selectedIndex
-                            onCurrentIndexChanged: {
-                                if (currentIndex < 0)
-                                    return;
-                                root.selectedIndex = currentIndex;
-                                Nav.follow(listView, currentIndex);
+
+                            Connections {
+                                target: root
+                                function onSelectedIndexChanged() {
+                                    if (root.selectedIndex < 0)
+                                        return;
+                                    listView.currentIndex = root.selectedIndex;
+                                    Nav.follow(listView, root.selectedIndex);
+                                }
                             }
 
                             delegate: Rectangle {
@@ -1169,7 +1362,8 @@ Scope {
                                         spacing: 2
 
                                         Text {
-                                            text: del.modelData.title || ""
+                                            text: hints.underline(del.modelData.title || "", del.modelData.hint, del.modelData.at)
+                                            textFormat: hints.textFormat
                                             color: Theme.fg
                                             opacity: del.dimmed ? 0.4 : 1
                                             font.family: Theme.monoFont
@@ -1181,7 +1375,7 @@ Scope {
                                             LayoutMirroring.enabled: false
                                             verticalAlignment: Text.AlignVCenter
                                             lineHeight: 1.0
-                                            lineHeightMode: Text.FixedHeight
+                                            lineHeightMode: Text.ProportionalHeight
                                         }
 
                                         Text {
@@ -1218,6 +1412,16 @@ Scope {
                                             font.pixelSize: 9
                                             font.bold: del.modelData.state === "running"
                                         }
+                                    }
+
+                                    Text {
+                                        visible: !!del.modelData.hint
+                                        text: "Alt+" + String(del.modelData.hint || "").toUpperCase()
+                                        color: Theme.fg
+                                        opacity: 0.35
+                                        font.family: Theme.monoFont
+                                        font.pixelSize: 10
+                                        Layout.alignment: Qt.AlignVCenter
                                     }
                                 }
 

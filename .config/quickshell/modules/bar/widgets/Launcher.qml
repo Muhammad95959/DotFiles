@@ -6,7 +6,7 @@ import "../../common"
 
 Row {
     id: root
-    signal launchRequested()
+    signal launchRequested
     property var screenshotCmd: ["flameshot", "gui"]
 
     spacing: 0
