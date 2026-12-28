@@ -24,7 +24,7 @@ Scope {
         const q = query.trim();
         if (q === "")
             return allEntries;
-        return allEntries.filter(e => Nav.matches(q, e.title + " " + e.path));
+        return allEntries.filter(p => Nav.matches(q, p));
     }
 
     function toggle() {
@@ -49,7 +49,7 @@ Scope {
         const list = filtered;
         if (idx < 0 || idx >= list.length)
             return;
-        Quickshell.execDetached(["sioyek", "--new-window", list[idx].path]);
+        Quickshell.execDetached(["sioyek", "--new-window", list[idx]]);
         close();
     }
 
@@ -76,15 +76,14 @@ Scope {
             "    if p and h:",
             "        paths[h] = p",
             "out, seen = [], set()",
-            "for raw, name, _ in rows(shared, 'SELECT path, document_name, last_access_time FROM opened_books ORDER BY last_access_time DESC, id DESC'):",
+            "for raw, _ in rows(shared, 'SELECT path, last_access_time FROM opened_books ORDER BY last_access_time DESC, id DESC'):",
             "    if not raw:",
             "        continue",
             "    path = os.path.expanduser(paths.get(raw, raw))",
             "    if path in seen or not os.path.exists(path):",
             "        continue",
             "    seen.add(path)",
-            "    title = (name or '').strip() or os.path.basename(path) or path",
-            "    out.append({'title': title, 'path': path})",
+            "    out.append(path)",
             "    if len(out) >= 1000:",
             "        break",
             "print(json.dumps(out))"
@@ -226,7 +225,7 @@ Scope {
                                         Layout.fillWidth: true
                                         spacing: 2
                                         Text {
-                                            text: del.modelData.title
+                                            text: del.modelData.split("/").pop()
                                             color: Theme.fg
                                             font.family: Theme.monoFont
                                             font.pixelSize: 12
@@ -237,7 +236,7 @@ Scope {
                                             LayoutMirroring.enabled: false
                                         }
                                         Text {
-                                            text: del.modelData.path
+                                            text: del.modelData
                                             color: Theme.fg
                                             opacity: 0.55
                                             font.family: Theme.monoFont
