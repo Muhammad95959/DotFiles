@@ -14,8 +14,10 @@ import Quickshell.Io
 //   revision   bumped on every intent change, screens sequence their own
 //              transitions from it and from what they are currently showing
 //
-// The JSON document is the only persisted state; the ~/Backgrounds links are
-// mirrors for external tools. Transient previews never touch either.
+// Previews live in a separate overlay (previewMode/previewPath) and are
+// discarded on any mode switch or persistent selection. The JSON document is
+// the only persisted state; the ~/Backgrounds links mirror only the persisted
+// selection, never a preview.
 Scope {
     id: state
 
@@ -33,9 +35,13 @@ Scope {
     property string mode: "static"
     property string staticPath: ""
     property string livePath: ""
-    // Last wallpaper that was actually persisted. Transient previews only move
-    // staticPath, so the picker can still highlight the real one.
-    property string persistedPath: ""
+    // Transient preview overlay. Empty previewMode means nothing is previewed.
+    property string previewMode: ""
+    property string previewPath: ""
+
+    readonly property string effectiveMode: previewMode !== "" ? previewMode : mode
+    readonly property string effectiveStaticPath: previewMode === "static" ? previewPath : staticPath
+    readonly property string effectiveLivePath: previewMode === "live" ? previewPath : livePath
 
     // True once the persisted intent has been read (or migrated). Screens wait
     // for it before painting anything.
@@ -43,7 +49,7 @@ Scope {
     property bool animate: false
     property int revision: 0
 
-    readonly property bool isLiveActive: mode === "live" && livePath !== ""
+    readonly property bool isLiveActive: effectiveMode === "live" && effectiveLivePath !== ""
 
     // Set by anything that changes the intent, so a slow restore cannot clobber
     // a choice made right after startup.
@@ -78,24 +84,37 @@ Scope {
     function setStatic(path, animate, persist) {
         if (!path)
             return;
-        _touched = true;
-        mode = "static";
-        staticPath = path.startsWith("/") ? path : home + "/Backgrounds/" + path;
-        if (persist !== false) {
-            persistedPath = staticPath;
-            _write();
+        const resolved = path.startsWith("/") ? path : home + "/Backgrounds/" + path;
+        if (persist === false) {
+            previewMode = "static";
+            previewPath = resolved;
+            _emit(animate !== false);
+            return;
         }
+        _touched = true;
+        previewMode = "";
+        previewPath = "";
+        mode = "static";
+        staticPath = resolved;
+        _write();
         _emit(animate !== false);
     }
 
     function setLive(path, animate, persist) {
         if (!path)
             return;
+        if (persist === false) {
+            previewMode = "live";
+            previewPath = path;
+            _emit(animate !== false);
+            return;
+        }
         _touched = true;
+        previewMode = "";
+        previewPath = "";
         mode = "live";
         livePath = path;
-        if (persist !== false)
-            _write();
+        _write();
         _emit(animate !== false);
     }
 
@@ -106,17 +125,13 @@ Scope {
     }
 
     function toggleMode() {
-        if (isLiveActive) {
-            if (staticPath === "")
-                return;
-            _touched = true;
-            mode = "static";
-        } else {
-            if (livePath === "")
-                return;
-            _touched = true;
-            mode = "live";
-        }
+        const target = isLiveActive ? "static" : "live";
+        if ((target === "static" && staticPath === "") || (target === "live" && livePath === ""))
+            return;
+        _touched = true;
+        previewMode = "";
+        previewPath = "";
+        mode = target;
         _write();
         _emit(true);
     }
@@ -153,7 +168,6 @@ Scope {
                 state.staticPath = typeof doc.static === "string" ? doc.static : "";
                 state.livePath = typeof doc.live === "string" ? doc.live : "";
                 state.mode = doc.mode === "live" ? "live" : "static";
-                state.persistedPath = state.staticPath;
             }
             state._finishRestore();
             return;
@@ -183,7 +197,6 @@ Scope {
     function _finishRestore() {
         if (state.restored)
             return;
-        state.persistedPath = state.staticPath;
         state.animate = false;
         state.restored = true;
         state.revision++;

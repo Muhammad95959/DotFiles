@@ -8,7 +8,7 @@ import "."
 
 // Random picking and the stable set/preview entry points. State and
 // persistence live in WallpaperState; the collection comes from
-// WallpaperLibrary.
+// WallpaperLibrary. Previews go through the transient overlay there.
 Scope {
     id: manager
 
@@ -31,7 +31,7 @@ Scope {
         const pool = WallpaperLibrary.rootImages.length > 0 ? WallpaperLibrary.rootImages : WallpaperLibrary.images;
         if (pool.length === 0)
             return;
-        const cur = WallpaperState.staticPath;
+        const cur = WallpaperState.effectiveStaticPath;
         let choices = pool;
         if (pool.length > 1)
             choices = pool.filter(p => p !== cur);

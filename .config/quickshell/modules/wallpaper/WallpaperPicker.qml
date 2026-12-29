@@ -47,7 +47,7 @@ Scope {
     readonly property int liveThumbWidth: Math.round(liveThumbHeight * 16 / 9)
 
     readonly property var collection: liveMode ? WallpaperLibrary.videos : WallpaperLibrary.images
-    readonly property string activePath: liveMode ? WallpaperState.livePath : (WallpaperState.persistedPath !== "" ? WallpaperState.persistedPath : WallpaperState.staticPath)
+    readonly property string activePath: liveMode ? WallpaperState.livePath : WallpaperState.staticPath
 
     // Re-evaluated when a cached frame or thumbnail appears.
     readonly property int framesRevision: WallpaperFrames.revision + (WallpaperFrames.indexed ? 1 : 0)

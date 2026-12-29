@@ -415,17 +415,17 @@ Scope {
                 if (live && !WallpaperFrames.indexed)
                     return;
                 const animate = WallpaperState.animate && _applied;
-                if (!live && !_applied && WallpaperState.staticPath !== "") {
+                if (!live && !_applied && WallpaperState.effectiveStaticPath !== "") {
                     // First paint after a restart: no transition, just show it.
                     _applied = true;
-                    _showStillNow(WallpaperState.staticPath);
+                    _showStillNow(WallpaperState.effectiveStaticPath);
                     return;
                 }
                 _applied = true;
                 if (live)
-                    applyLive(WallpaperState.livePath, animate);
+                    applyLive(WallpaperState.effectiveLivePath, animate);
                 else
-                    applyStatic(WallpaperState.staticPath, animate);
+                    applyStatic(WallpaperState.effectiveStaticPath, animate);
             }
 
             Component.onCompleted: {
