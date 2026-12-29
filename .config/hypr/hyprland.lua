@@ -565,13 +565,19 @@ end
 local function resize_window(direction)
   local w = hl.get_active_window()
   if w == nil then return end
-  if not w.floating and is_columns() then
-    if direction == "l" then
-      hl.dispatch(hl.dsp.layout("colresize -50"))
-    elseif direction == "r" then
-      hl.dispatch(hl.dsp.layout("colresize +50"))
+  if not w.floating then
+    if is_columns() then
+      if direction == "l" then
+        hl.dispatch(hl.dsp.layout("colresize -50"))
+      elseif direction == "r" then
+        hl.dispatch(hl.dsp.layout("colresize +50"))
+      end
+      return
     end
-    return
+    if current_layout() == "scrolling" and (direction == "l" or direction == "r") then
+      hl.dispatch(hl.dsp.layout(direction == "l" and "colresize -0.025" or "colresize +0.025"))
+      return
+    end
   end
   local dirs = {
     l = { x = -50, y = 0 },
