@@ -77,16 +77,87 @@ hl.env("ELECTRON_OZONE_PLATFORM_HINT", "auto")
 ---- CUSTOM LAYOUTS ----
 ------------------------
 
+local column_weights = {}
+local COLUMN_MIN_WIDTH = 80
+
+local function column_key(target)
+  local win = target.window
+  if win and win.address then return win.address end
+  return "index:" .. tostring(target.index)
+end
+
+local function column_weight(key)
+  local w = column_weights[key]
+  if type(w) == "number" and w > 0 then return w end
+  return 1
+end
+
 hl.layout.register("columns", {
   recalculate = function(ctx)
-    local n = #ctx.targets
+    local targets = ctx.targets
+    local n = #targets
     if n == 0 then
       return
     end
-
-    for i, target in ipairs(ctx.targets) do
-      target:place(ctx:column(n - i + 1, n))
+    local area = ctx.area
+    local total = 0
+    for _, target in ipairs(targets) do
+      total = total + column_weight(column_key(target))
     end
+    if total <= 0 then total = n end
+    local right = area.x + area.w
+    for _, target in ipairs(targets) do
+      local w = area.w * column_weight(column_key(target)) / total
+      target:place({ x = right - w, y = area.y, w = w, h = area.h })
+      right = right - w
+    end
+  end,
+  layout_msg = function(ctx, msg)
+    local args = {}
+    for token in msg:gmatch("%S+") do
+      args[#args + 1] = token
+    end
+    if args[1] ~= "colresize" or args[2] == nil then return true end
+    local targets = ctx.targets
+    local n = #targets
+    local area = ctx.area
+    if n < 2 or area.w <= 0 then return true end
+    local active = hl.get_active_window()
+    if active == nil then return true end
+
+    local focused = nil
+    for _, target in ipairs(targets) do
+      local win = target.window
+      if win and win.address == active.address then
+        focused = target
+        break
+      end
+    end
+    if focused == nil then return true end
+    local arg = args[2]
+    local value = tonumber(arg)
+    if value == nil then return true end
+    local signed = arg:sub(1, 1) == "+" or arg:sub(1, 1) == "-"
+    local focused_key = column_key(focused)
+    local total, focused_w = 0, 0
+    for _, target in ipairs(targets) do
+      local weight = column_weight(column_key(target))
+      total = total + weight
+      if target == focused then focused_w = weight end
+    end
+    local others = total - focused_w
+    if others <= 0 then return true end
+    local min_frac = math.min(0.45, COLUMN_MIN_WIDTH / area.w)
+    local max_frac = math.max(min_frac, 1 - (n - 1) * min_frac)
+    local new_frac
+    if signed then
+      new_frac = focused_w / total + value / area.w
+    else
+      new_frac = value
+    end
+    new_frac = math.max(min_frac, math.min(max_frac, new_frac))
+    column_weights[focused_key] = others * new_frac / (1 - new_frac)
+    return true
   end,
 })
 
@@ -461,7 +532,11 @@ local function move_window(direction)
   end
   local was_outside = not w.group or w.group.size <= 1
   local moved_addr = w.address
-  hl.dispatch(hl.dsp.window.move({ direction = direction, group_aware = true }))
+  local move_direction = direction
+  if is_columns() then
+    move_direction = ({ l = "r", r = "l", u = "d", d = "u" })[direction] or direction
+  end
+  hl.dispatch(hl.dsp.window.move({ direction = move_direction, group_aware = true }))
   if not was_outside then return end
   hl.timer(function()
     local aw = hl.get_active_window()
@@ -485,6 +560,27 @@ local function move_window(direction)
       for _ = 1, size - idx do hl.dispatch(hl.dsp.group.move_window({ forward = true })) end
     end
   end, { timeout = 30, type = "oneshot" })
+end
+
+local function resize_window(direction)
+  local w = hl.get_active_window()
+  if w == nil then return end
+  if not w.floating and is_columns() then
+    if direction == "l" then
+      hl.dispatch(hl.dsp.layout("colresize -50"))
+    elseif direction == "r" then
+      hl.dispatch(hl.dsp.layout("colresize +50"))
+    end
+    return
+  end
+  local dirs = {
+    l = { x = -50, y = 0 },
+    r = { x = 50,  y = 0 },
+    u = { x = 0,   y = -50 },
+    d = { x = 0,   y = 50 },
+  }
+  local d = dirs[direction]
+  hl.dispatch(hl.dsp.window.resize({ x = d.x, y = d.y, relative = true }))
 end
 
 function SetGaps(delta)
@@ -883,10 +979,10 @@ hl.bind(mod .. " + SHIFT + k", function() move_window("u") end, { repeating = tr
 hl.bind(mod .. " + SHIFT + j", function() move_window("d") end, { repeating = true })
 
 -- Resize windows
-hl.bind(mod .. " + CTRL + h", hl.dsp.window.resize({ x = -50, y = 0, relative = true }), { repeating = true })
-hl.bind(mod .. " + CTRL + l", hl.dsp.window.resize({ x = 50,  y = 0, relative = true }), { repeating = true })
-hl.bind(mod .. " + CTRL + k", hl.dsp.window.resize({ x = 0, y = -50, relative = true }), { repeating = true })
-hl.bind(mod .. " + CTRL + j", hl.dsp.window.resize({ x = 0, y = 50,  relative = true }), { repeating = true })
+hl.bind(mod .. " + CTRL + h", function() resize_window("l") end, { repeating = true })
+hl.bind(mod .. " + CTRL + l", function() resize_window("r") end, { repeating = true })
+hl.bind(mod .. " + CTRL + k", function() resize_window("u") end, { repeating = true })
+hl.bind(mod .. " + CTRL + j", function() resize_window("d") end, { repeating = true })
 
 -- Volume controls
 hl.bind("XF86AudioRaiseVolume",         hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 && wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+ -l 1.5"), { repeating = true })
