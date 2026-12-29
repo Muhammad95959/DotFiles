@@ -532,11 +532,26 @@ local function move_window(direction)
   end
   local was_outside = not w.group or w.group.size <= 1
   local moved_addr = w.address
-  local move_direction = direction
-  if is_columns() then
-    move_direction = ({ l = "r", r = "l", u = "d", d = "u" })[direction] or direction
+  if current_layout() == "scrolling" and (direction == "l" or direction == "r") then
+    local scroll_dir = hl.get_config("scrolling.direction") or "right"
+    local logical = nil
+    if scroll_dir == "left" then
+      logical = direction == "r" and "prev" or "next"
+    elseif scroll_dir == "right" then
+      logical = direction == "r" and "next" or "prev"
+    end
+    if logical then
+      hl.dispatch(hl.dsp.layout("consume_or_expel " .. logical))
+    else
+      hl.dispatch(hl.dsp.window.move({ direction = direction, group_aware = true }))
+    end
+  else
+    local move_direction = direction
+    if is_columns() then
+      move_direction = ({ l = "r", r = "l", u = "d", d = "u" })[direction] or direction
+    end
+    hl.dispatch(hl.dsp.window.move({ direction = move_direction, group_aware = true }))
   end
-  hl.dispatch(hl.dsp.window.move({ direction = move_direction, group_aware = true }))
   if not was_outside then return end
   hl.timer(function()
     local aw = hl.get_active_window()
