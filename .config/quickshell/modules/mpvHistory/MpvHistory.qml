@@ -89,6 +89,37 @@ Scope {
 
     // ── Overlays ─────────────────────────────────────────────────────────
     property int _menuIndex: -1
+    property var _deleteQueue: []
+
+    readonly property string deleteSource: [
+        "import os, re, sys",
+        "target = sys.argv[1]",
+        "p = os.path.join(os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config'), 'mpv', 'history.log')",
+        "try:",
+        "    with open(p, 'rb') as f:",
+        "        lines = f.read().splitlines(keepends=True)",
+        "except OSError:",
+        "    sys.exit(0)",
+        "out, removed = [], 0",
+        "for raw in lines:",
+        "    s = raw.decode('utf-8', 'surrogateescape').rstrip('\\r\\n')",
+        "    m = re.match(r'^\\[.*?\\] \"(.*?)\" \\| (.*)$', s)",
+        "    if m:",
+        "        path = m.group(2).strip()",
+        "        is_url = re.match(r'^[A-Za-z][A-Za-z0-9+.-]*://', path) is not None",
+        "        if not is_url:",
+        "            path = os.path.expanduser(path)",
+        "        if path == target:",
+        "            removed += 1",
+        "            continue",
+        "    out.append(raw)",
+        "if removed:",
+        "    tmp = p + '.tmp'",
+        "    with open(tmp, 'wb') as f:",
+        "        f.writelines(out)",
+        "    os.chmod(tmp, os.stat(p).st_mode)",
+        "    os.replace(tmp, p)"
+    ].join("\n");
 
     readonly property string pySource: [
         "import os, re, sys",
@@ -440,6 +471,91 @@ Scope {
     }
 
     // ════════════════════════════════════════════════════════════════════
+    // Delete
+    // ════════════════════════════════════════════════════════════════════
+    function deleteSelected() {
+        const e = _entries[selectedIndex];
+        if (e)
+            deleteEntry(e);
+    }
+
+    function deleteEntry(e) {
+        if (!e || !e.path)
+            return;
+        const li = blob.lineIndexOfId(e.path);
+        if (li < 0)
+            return;
+        metaCache.drop(e.path);
+        _deleteQueue.push(e.path);
+        _menuIndex = -1;
+        removeLineAt(li);
+        startNextDelete();
+    }
+
+    function removeLineAt(li) {
+        if (li < 0 || li >= blob.starts.length)
+            return;
+        const s = blob.starts[li];
+        const e = (li + 1 < blob.starts.length) ? blob.starts[li + 1] : blob.blob.length;
+        blob.setBlob(blob.blob.substring(0, s) + blob.blob.substring(e), blob.fullLoaded);
+        _topId = blob.firstId("\t");
+        if (blob.lineCount === 0)
+            blob.fullLoaded = true;
+
+        // shift matches rather than rebuilding the window: a model reset drops the scroll position
+        const old = _matched;
+        const matched = [];
+        let removedPos = -1;
+        for (let i = 0; i < old.length; i++) {
+            if (old[i] === li) {
+                removedPos = i;
+                continue;
+            }
+            matched.push(old[i] > li ? old[i] - 1 : old[i]);
+        }
+        _matched = matched;
+        if (removedPos >= 0 && removedPos < _scanPos)
+            _scanPos--;
+
+        let wi = -1;
+        for (let i = 0; i < _entries.length; i++) {
+            if (_entries[i].line === li)
+                wi = i;
+            else if (_entries[i].line > li)
+                _entries[i].line--;
+        }
+        if (wi >= 0) {
+            _entries.splice(wi, 1);
+            if (wi < listModel.count)
+                listModel.remove(wi);
+        }
+        buildWindow(false);
+
+        let si = selectedIndex;
+        if (si >= _entries.length)
+            si = _entries.length - 1;
+        if (si < 0)
+            si = 0;
+        scrollNonce++;
+        if (si !== selectedIndex)
+            selectedIndex = si;
+        else {
+            _selId = _entries.length > 0 ? _entries[si].id : "";
+            showPreview();
+            schedulePreview();
+            requestSelThumb();
+        }
+    }
+
+    function startNextDelete() {
+        if (_deleteQueue.length === 0 || deleteProc.running)
+            return;
+        const path = _deleteQueue.shift();
+        deleteProc.command = ["python3", "-c", root.deleteSource, path];
+        deleteProc.running = true;
+    }
+
+    // ════════════════════════════════════════════════════════════════════
     // Metadata preview cache
     // ════════════════════════════════════════════════════════════════════
     function metaHasVideo(t) {
@@ -673,6 +789,10 @@ Scope {
             copyPath(_entries[selectedIndex]);
             return true;
         }
+        if (k === Qt.Key_Delete) {
+            deleteSelected();
+            return true;
+        }
         if (k === Qt.Key_Up) {
             moveNoWrap(-1);
             return true;
@@ -761,6 +881,17 @@ Scope {
         onExited: (code, status) => {
             if (code !== 0)
                 Quickshell.execDetached(["notify-send", "-t", "2500", "-a", "MPV History", "Copy failed", "wl-copy exit " + code]);
+        }
+    }
+
+    Process {
+        id: deleteProc
+        running: false
+        onExited: (code, status) => {
+            if (code !== 0)
+                Quickshell.execDetached(["notify-send", "-t", "2500", "-a", "MPV History", "Delete failed", "history.log update exit " + code]);
+            if (root._deleteQueue.length > 0)
+                root.startNextDelete();
         }
     }
 
@@ -1288,6 +1419,16 @@ Scope {
                                     bold: false
                                 },
                                 {
+                                    text: "Del Delete",
+                                    opacity: 0.7,
+                                    bold: false
+                                },
+                                {
+                                    text: "•",
+                                    opacity: 0.3,
+                                    bold: false
+                                },
+                                {
                                     text: "Alt+A All",
                                     opacity: 0.7,
                                     bold: false
@@ -1351,6 +1492,11 @@ Scope {
                                 action: "copyClose"
                             },
                             {
+                                label: "Delete",
+                                action: "delete",
+                                danger: true
+                            },
+                            {
                                 label: "Cancel",
                                 action: "cancel"
                             }
@@ -1368,7 +1514,8 @@ Scope {
                             else if (action === "copyClose") {
                                 root.copyPath(e);
                                 root.close();
-                            }
+                            } else if (action === "delete")
+                                root.deleteEntry(e);
                         }
                     }
                 }

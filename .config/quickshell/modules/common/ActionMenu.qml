@@ -10,7 +10,7 @@ Rectangle {
 
     signal triggered(string action)
 
-    width: 340
+    width: Math.max(340, actions.length * 80 + 20)
     height: 124
     anchors.centerIn: parent
     color: Theme.bgAlt
