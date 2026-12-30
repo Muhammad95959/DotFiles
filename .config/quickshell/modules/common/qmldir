@@ -3,6 +3,13 @@ singleton Theme 1.0 Theme.qml
 singleton Screens 1.0 Screens.qml
 singleton Hypr 1.0 Hypr.qml
 singleton Apps 1.0 Apps.qml
+singleton Util 1.0 Util.qml
+BlobIndex 1.0 BlobIndex.qml
+BoundedCache 1.0 BoundedCache.qml
+RenderQueue 1.0 RenderQueue.qml
+ActionMenu 1.0 ActionMenu.qml
+PickerHeader 1.0 PickerHeader.qml
+PickerFooter 1.0 PickerFooter.qml
 Hints 1.0 Hints.qml
 Chips 1.0 Chips.qml
 Modal 1.0 Modal.qml

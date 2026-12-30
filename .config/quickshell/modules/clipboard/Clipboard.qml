@@ -20,13 +20,11 @@ Scope {
     property bool _refreshPending: false
 
     // ── History blob (raw text, no object graph) ─────────────────────────
-    property string _blob: ""
-    property var _starts: []
-    property string _lcBlob: ""
-    property int _lineCount: 0
-    property bool _fullLoaded: false
     property string _topId: ""
-    property var _entryCache: ({})
+
+    BlobIndex {
+        id: blob
+    }
 
     // ── View ─────────────────────────────────────────────────────────────
     property string _typed: ""
@@ -62,22 +60,29 @@ Scope {
     property string previewUpdateId: ""
     property string _previewRequestId: ""
     readonly property int maxPreviewChars: 16384
-    readonly property int previewCacheMaxBytes: 400000
-    property var _previewCache: []
-    property int _previewBytes: 0
-    property var _wantPreview: null
     readonly property int previewDebounceMs: 25
     readonly property int postActivateRefreshMs: 600
 
+    BoundedCache {
+        id: previewCache
+        maxChars: clipRoot.maxPreviewChars
+        maxBytes: 400000
+    }
+
     // ── Thumbnails ───────────────────────────────────────────────────────
     property string thumbDir: "/tmp/quickshell-clipboard"
-    property var _thumbReady: ({})
-    property var _thumbAttempted: ({})
-    property var _thumbTries: ({})
-    property var _decodeQueue: []
-    property var _decodeBatch: []
-    property var _decoded: []
     readonly property int maxThumbs: 8
+
+    RenderQueue {
+        id: renderQueue
+        enabled: clipRoot.visible
+        cacheDir: clipRoot.thumbDir
+        maxBatch: clipRoot.maxThumbs
+        commandBuilder: function(batch) {
+            return clipRoot.thumbBatchCommand(batch);
+        }
+        onBatchFinished: clipRoot.schedulePreview()
+    }
 
     // ── Overlays ─────────────────────────────────────────────────────────
     property int _menuIndex: -1
@@ -89,80 +94,6 @@ Scope {
     // ════════════════════════════════════════════════════════════════════
     // Blob helpers
     // ════════════════════════════════════════════════════════════════════
-    function shQuote(s) {
-        return "'" + String(s).replace(/'/g, "'\\''") + "'";
-    }
-
-    function fileUrl(path) {
-        if (!path)
-            return "";
-        return "file://" + String(path).split("/").map(p => p === "" ? "" : encodeURIComponent(p)).join("/");
-    }
-
-    function setBlob(text, full) {
-        _blob = text;
-        _entryCache = ({});
-        const starts = [];
-        const n = text.length;
-        let p = 0;
-        while (true) {
-            starts.push(p);
-            const nl = text.indexOf("\n", p);
-            if (nl < 0)
-                break;
-            p = nl + 1;
-        }
-        if (starts.length > 0 && starts[starts.length - 1] >= n)
-            starts.pop();
-        _starts = starts;
-        _lineCount = starts.length;
-        _lcBlob = (text.indexOf("\u0000") >= 0 ? text.replace(/\u0000/g, "") : text).toLowerCase();
-        _fullLoaded = full;
-    }
-
-    function lineAt(i) {
-        if (i < 0 || i >= _starts.length)
-            return "";
-        const s = _starts[i];
-        const e = (i + 1 < _starts.length) ? _starts[i + 1] - 1 : _blob.length;
-        return _blob.substring(s, e);
-    }
-
-    function firstId() {
-        if (_lineCount === 0)
-            return "";
-        const line = lineAt(0);
-        const tab = line.indexOf("\t");
-        return (tab < 0 ? line : line.substring(0, tab)).trim();
-    }
-
-    function lineIndexOfId(id) {
-        if (!id || _blob === "")
-            return -1;
-        let off = -1;
-        if (_blob.length > id.length && _blob.substring(0, id.length + 1) === id + "\t")
-            off = 0;
-        else {
-            const at = _blob.indexOf("\n" + id + "\t");
-            if (at < 0)
-                return -1;
-            off = at + 1;
-        }
-        let lo = 0;
-        let hi = _starts.length - 1;
-        while (lo <= hi) {
-            const mid = (lo + hi) >> 1;
-            const v = _starts[mid];
-            if (v === off)
-                return mid;
-            if (v < off)
-                lo = mid + 1;
-            else
-                hi = mid - 1;
-        }
-        return -1;
-    }
-
     // cliphist stores raw bytes without a charset; ASCII-dominant UTF-16 shows
     // up as NULs on every other byte in the list preview
     function utf16Endian(body) {
@@ -202,7 +133,7 @@ Scope {
     }
 
     function parseLine(i) {
-        const line = lineAt(i);
+        const line = blob.lineAt(i);
         if (!line)
             return null;
         const tab = line.indexOf("\t");
@@ -237,69 +168,19 @@ Scope {
     }
 
     function entryFor(i) {
-        if (i < 0 || i >= _lineCount)
+        if (i < 0 || i >= blob.lineCount)
             return null;
-        const hit = _entryCache[i];
+        const hit = blob.entryAt(i);
         if (hit !== undefined)
             return hit;
         const e = parseLine(i);
-        _entryCache[i] = e;
+        blob.setEntry(i, e);
         return e;
     }
 
     // ════════════════════════════════════════════════════════════════════
     // Search + window
     // ════════════════════════════════════════════════════════════════════
-    function scanToken(tok) {
-        const out = [];
-        const lc = _lcBlob;
-        if (lc === "" || tok === "")
-            return out;
-        let li = 0;
-        let lineEnd = lc.indexOf("\n");
-        let hit = lc.indexOf(tok);
-        while (hit !== -1) {
-            while (lineEnd !== -1 && hit > lineEnd) {
-                li++;
-                lineEnd = lc.indexOf("\n", lineEnd + 1);
-            }
-            if (out.length === 0 || out[out.length - 1] !== li)
-                out.push(li);
-            hit = lc.indexOf(tok, hit + tok.length);
-        }
-        return out;
-    }
-
-    function filterIndices() {
-        const all = [];
-        const n = _lineCount;
-        const q = query.trim();
-        if (q === "") {
-            for (let i = 0; i < n; i++)
-                all.push(i);
-            return all;
-        }
-        const toks = q.toLowerCase().split(/\s+/).filter(t => t.length > 0);
-        if (toks.length === 0) {
-            for (let i = 0; i < n; i++)
-                all.push(i);
-            return all;
-        }
-        let hits = scanToken(toks[0]);
-        for (let t = 1; t < toks.length && hits.length > 0; t++) {
-            const set = scanToken(toks[t]);
-            const seen = ({});
-            for (let i = 0; i < set.length; i++)
-                seen[set[i]] = 1;
-            const next = [];
-            for (let i = 0; i < hits.length; i++)
-                if (seen[hits[i]])
-                    next.push(hits[i]);
-            hits = next;
-        }
-        return hits;
-    }
-
     function rowFor(e) {
         return {
             preview: e.preview,
@@ -326,7 +207,7 @@ Scope {
     }
 
     function refilter() {
-        _matched = filterIndices();
+        _matched = blob.filterIndices(query);
         if (query !== _appliedQuery) {
             _appliedQuery = query;
             _pageLimit = 2 * pageSize;
@@ -372,7 +253,7 @@ Scope {
             buildWindow(false);
             return;
         }
-        if (!_fullLoaded)
+        if (!blob.fullLoaded)
             requestFull();
     }
 
@@ -452,17 +333,7 @@ Scope {
         // resetting them here rebuilds the list while the surface is torn down.
         visible = false;
         queryTimer.stop();
-        _wantPreview = null;
-        if (decodeImagesProc.running)
-            decodeImagesProc.running = false;
-        const batch = _decodeBatch;
-        for (let i = 0; i < batch.length; i++) {
-            const p = batch[i].substring(batch[i].indexOf(":") + 1);
-            delete _thumbAttempted[p];
-        }
-        _decodeQueue = [];
-        _decodeBatch = [];
-        _decoded = [];
+        renderQueue.cancel();
         const rid = _restoreId;
         const rmime = _restoreMime;
         _restoreId = "";
@@ -499,10 +370,10 @@ Scope {
         const id = (tab < 0 ? head : head.substring(0, tab)).trim();
         if (id === "")
             return;
-        if (id === _topId && _lineCount > 0)
+        if (id === _topId && blob.lineCount > 0)
             return;
         _topId = id;
-        setBlob(t, false);
+        blob.setBlob(t, false);
         refilter();
         requestFull();
     }
@@ -510,12 +381,12 @@ Scope {
     function ingestFull(t, ep) {
         if (ep !== _epoch)
             return;
-        if (t.length === 0 || t === _blob) {
+        if (t.length === 0 || t === blob.blob) {
             _loading = false;
             return;
         }
-        setBlob(t, true);
-        _topId = firstId();
+        blob.setBlob(t, true);
+        _topId = blob.firstId("\t");
         refilter();
         _loading = false;
     }
@@ -543,7 +414,7 @@ Scope {
     }
 
     function startRestore(id, mime) {
-        const i = lineIndexOfId(id);
+        const i = blob.lineIndexOfId(id);
         if (i < 0)
             return;
         const e = entryFor(i);
@@ -590,9 +461,9 @@ Scope {
             _restoreId = restore.id;
             _restoreMime = restore.mime;
         }
-        previewDrop(id);
+        previewCache.drop(id);
         _deleteQueue.push(id);
-        const li = lineIndexOfId(id);
+        const li = blob.lineIndexOfId(id);
         if (li >= 0)
             removeLineAt(li);
         _menuIndex = -1;
@@ -600,14 +471,14 @@ Scope {
     }
 
     function removeLineAt(li) {
-        if (li < 0 || li >= _starts.length)
+        if (li < 0 || li >= blob.starts.length)
             return;
-        const s = _starts[li];
-        const e = (li + 1 < _starts.length) ? _starts[li + 1] : _blob.length;
-        setBlob(_blob.substring(0, s) + _blob.substring(e), _fullLoaded);
-        _topId = firstId();
-        if (_lineCount === 0)
-            _fullLoaded = true;
+        const s = blob.starts[li];
+        const e = (li + 1 < blob.starts.length) ? blob.starts[li + 1] : blob.blob.length;
+        blob.setBlob(blob.blob.substring(0, s) + blob.blob.substring(e), blob.fullLoaded);
+        _topId = blob.firstId("\t");
+        if (blob.lineCount === 0)
+            blob.fullLoaded = true;
 
         // shift matches rather than rebuilding the window: a model reset drops the scroll position
         const old = _matched;
@@ -659,7 +530,7 @@ Scope {
         if (_deleteQueue.length === 0 || deleteProc.running)
             return;
         const id = _deleteQueue.shift();
-        deleteProc.command = ["sh", "-c", "printf '%s' \"$1\" | cliphist delete; rm -f " + shQuote(thumbDir) + "/$1.*", "sh", id];
+        deleteProc.command = ["sh", "-c", "printf '%s' \"$1\" | cliphist delete; rm -f " + Util.shQuote(thumbDir) + "/$1.*", "sh", id];
         deleteProc.ep = _epoch;
         deleteProc.running = true;
     }
@@ -672,10 +543,6 @@ Scope {
             fullProc.running = false;
         if (deleteProc.running)
             deleteProc.running = false;
-        if (decodeImagesProc.running)
-            decodeImagesProc.running = false;
-        if (imagePreviewProc.running)
-            imagePreviewProc.running = false;
         if (previewProc.running)
             previewProc.running = false;
         if (prefetchProc.running)
@@ -687,68 +554,26 @@ Scope {
         _deleteQueue = [];
         _restoreId = "";
         _restoreMime = "";
-        _decodeQueue = [];
-        _decodeBatch = [];
-        _decoded = [];
-        _thumbReady = ({});
-        _thumbAttempted = ({});
-        _thumbTries = ({});
-        _previewCache = [];
-        _previewBytes = 0;
+        renderQueue.reset();
+        previewCache.clear();
         _previewRequestId = "";
         previewUpdateId = "";
         previewFullText = "";
         previewImagePath = "";
         previewIsImage = false;
         _previewTruncated = false;
-        _fullLoaded = true;
+        blob.fullLoaded = true;
         _topId = "";
-        setBlob("", true);
+        blob.setBlob("", true);
         _selId = "";
         selectedIndex = 0;
         refilter();
-        Quickshell.execDetached(["sh", "-c", "cliphist wipe; rm -rf " + shQuote(thumbDir) + "/* 2>/dev/null || true"]);
+        Quickshell.execDetached(["sh", "-c", "cliphist wipe; rm -rf " + Util.shQuote(thumbDir) + "/* 2>/dev/null || true"]);
     }
 
     // ════════════════════════════════════════════════════════════════════
     // Preview
     // ════════════════════════════════════════════════════════════════════
-    function previewCached(id) {
-        for (let i = 0; i < _previewCache.length; i++) {
-            if (_previewCache[i].id === id)
-                return _previewCache[i].text;
-        }
-        return null;
-    }
-
-    function previewStore(id, text) {
-        if (!id)
-            return;
-        if (text.length > maxPreviewChars)
-            text = text.substring(0, maxPreviewChars);
-        const old = previewCached(id);
-        let list = _previewCache.filter(e => e.id !== id);
-        let bytes = _previewBytes - (old === null ? 0 : old.length);
-        list.push({
-            id: id,
-            text: text
-        });
-        bytes += text.length;
-        while (bytes > previewCacheMaxBytes && list.length > 1) {
-            bytes -= list.shift().text.length;
-        }
-        _previewCache = list;
-        _previewBytes = bytes;
-    }
-
-    function previewDrop(id) {
-        const old = previewCached(id);
-        if (old === null)
-            return;
-        _previewCache = _previewCache.filter(e => e.id !== id);
-        _previewBytes -= old.length;
-    }
-
     function showPreview() {
         if (!visible)
             return;
@@ -773,7 +598,7 @@ Scope {
             previewFullText = e.preview;
         } else {
             previewImagePath = "";
-            const hit = previewCached(e.id);
+            const hit = previewCache.get(e.id);
             previewFullText = hit !== null ? hit : e.preview;
         }
     }
@@ -788,31 +613,17 @@ Scope {
         if (e.id !== _previewRequestId)
             return;
         if (e.isImage) {
-            if (!e.thumbPath || _thumbReady[e.thumbPath])
+            if (!e.thumbPath || renderQueue.isReady(e.thumbPath))
                 return;
-            if (imagePreviewProc.running) {
-                if (imagePreviewProc.targetPath !== e.thumbPath)
-                    _wantPreview = e;
-                return;
-            }
-            _wantPreview = null;
-            startImagePreview(e);
+            renderQueue.requestItems([e], true);
         } else {
-            if (previewCached(e.id) !== null)
+            if (previewCache.get(e.id) !== null)
                 return;
             if (previewProc.running)
                 return;
             previewProc.command = ["sh", "-c", "printf '__ID__%s\\n' \"$1\"; exec cliphist decode \"$1\" 2>/dev/null | " + utf16Pipe(e.utf16) + "head -c " + maxPreviewChars, "sh", e.id];
             previewProc.running = true;
         }
-    }
-
-    function startImagePreview(e) {
-        if (!e || !e.thumbPath)
-            return;
-        imagePreviewProc.targetPath = e.thumbPath;
-        imagePreviewProc.command = ["sh", "-c", "mkdir -p " + shQuote(thumbDir) + "; p=\"$1\"; id=\"$2\"; " + "[ -s \"$p\" ] && { echo \"READY:$p\"; exit 0; }; " + "t=\"$p.tmp\"; if cliphist decode \"$id\" > \"$t\" 2>/dev/null && [ -s \"$t\" ]; then mv -f \"$t\" \"$p\"; echo \"READY:$p\"; else rm -f \"$t\"; fi", "sh", e.thumbPath, e.id];
-        imagePreviewProc.running = true;
     }
 
     function ingestPreview(raw) {
@@ -824,7 +635,7 @@ Scope {
             return;
         const id = head.substring(6);
         const body = raw.substring(nl + 1);
-        previewStore(id, body);
+        previewCache.put(id, body);
         if (id !== _previewRequestId)
             return;
         if (previewIsImage)
@@ -845,7 +656,7 @@ Scope {
         const e = _entries[i];
         if (!e || e.isImage)
             return;
-        if (previewCached(e.id) !== null)
+        if (previewCache.get(e.id) !== null)
             return;
         prefetchProc.command = ["sh", "-c", "printf '__ID__%s\\n' \"$1\"; exec cliphist decode \"$1\" 2>/dev/null | " + utf16Pipe(e.utf16) + "head -c " + maxPreviewChars, "sh", e.id];
         prefetchProc.running = true;
@@ -859,104 +670,32 @@ Scope {
     // Thumbnails
     // ════════════════════════════════════════════════════════════════════
     function thumbSource(path) {
-        if (!path || !_thumbReady[path])
+        if (!path || !renderQueue.isReady(path))
             return "";
-        return fileUrl(path);
-    }
-
-    function markThumbsReady(paths) {
-        if (!paths || paths.length === 0)
-            return;
-        const next = Object.assign({}, _thumbReady);
-        let changed = false;
-        for (let i = 0; i < paths.length; i++) {
-            const p = paths[i];
-            if (p && !next[p]) {
-                next[p] = 1;
-                changed = true;
-            }
-        }
-        if (changed)
-            _thumbReady = next;
+        return Util.fileUrl(path);
     }
 
     function thumbBatchCommand(batch) {
-        const items = batch.map(s => shQuote(s)).join(" ");
-        return ["sh", "-c", "mkdir -p " + shQuote(thumbDir) + "; for entry in " + items + "; do " + "id=\"${entry%%:*}\"; path=\"${entry#*:}\"; " + "[ -s \"$path\" ] && { echo \"READY:$path\"; continue; }; " + "t=\"$path.tmp\"; if cliphist decode \"$id\" > \"$t\" 2>/dev/null && [ -s \"$t\" ]; then mv -f \"$t\" \"$path\"; echo \"READY:$path\"; else rm -f \"$t\"; fi; done"];
+        const items = batch.map(e => Util.shQuote(e.id + ":" + e.thumbPath)).join(" ");
+        return ["sh", "-c", "mkdir -p " + Util.shQuote(thumbDir) + "; for entry in " + items + "; do " + "id=\"${entry%%:*}\"; path=\"${entry#*:}\"; " + "[ -s \"$path\" ] && { echo \"READY:$path\"; continue; }; " + "t=\"$path.tmp\"; if cliphist decode \"$id\" > \"$t\" 2>/dev/null && [ -s \"$t\" ]; then mv -f \"$t\" \"$path\"; echo \"READY:$path\"; else rm -f \"$t\"; fi; done"];
     }
 
-    function requestThumbs(entries) {
-        if (!entries || entries.length === 0)
+    function requestThumbs(entries, front) {
+        if (!entries || entries.length === 0 || !visible)
             return;
-        if (!visible)
-            return;
-        const q = _decodeQueue.slice();
-        let added = false;
+        const items = [];
         for (let i = 0; i < entries.length; i++) {
             const e = entries[i];
-            if (!e || !e.isImage || !e.thumbPath)
-                continue;
-            if (_thumbReady[e.thumbPath] || _thumbAttempted[e.thumbPath])
-                continue;
-            _thumbAttempted[e.thumbPath] = 1;
-            q.push(e.id + ":" + e.thumbPath);
-            added = true;
+            if (e && e.isImage && e.thumbPath)
+                items.push(e);
         }
-        if (!added)
-            return;
-        if (decodeImagesProc.running) {
-            _decodeQueue = q;
-            return;
-        }
-        _decodeBatch = q.slice(0, maxThumbs);
-        _decodeQueue = q.slice(_decodeBatch.length);
-        decodeImagesProc.ep = _epoch;
-        decodeImagesProc.command = thumbBatchCommand(_decodeBatch);
-        decodeImagesProc.running = true;
+        renderQueue.requestItems(items, !!front);
     }
 
     function requestSelThumb() {
         const e = _entries[selectedIndex];
         if (e && e.isImage)
-            requestThumbs([e]);
-    }
-
-    function onDecodeExit() {
-        const done = _decoded;
-        const batch = _decodeBatch;
-        _decoded = [];
-        _decodeBatch = [];
-        if (decodeImagesProc.ep !== _epoch) {
-            // the batch was dropped mid-flight; let those thumbs be requested again later
-            for (let i = 0; i < batch.length; i++)
-                delete _thumbAttempted[batch[i].substring(batch[i].indexOf(":") + 1)];
-            return;
-        }
-        markThumbsReady(done);
-        const ready = ({});
-        for (let i = 0; i < done.length; i++)
-            ready[done[i]] = 1;
-        for (let i = 0; i < batch.length; i++) {
-            const p = batch[i].substring(batch[i].indexOf(":") + 1);
-            if (ready[p]) {
-                delete _thumbTries[p];
-                continue;
-            }
-            const tries = (_thumbTries[p] || 0) + 1;
-            _thumbTries[p] = tries;
-            if (tries < 2)
-                delete _thumbAttempted[p];
-        }
-        const rest = _decodeQueue;
-        if (rest.length > 0) {
-            _decodeBatch = rest.slice(0, maxThumbs);
-            _decodeQueue = rest.slice(maxThumbs);
-            decodeImagesProc.ep = _epoch;
-            decodeImagesProc.command = thumbBatchCommand(_decodeBatch);
-            decodeImagesProc.running = true;
-        } else {
-            schedulePreview();
-        }
+            requestThumbs([e], true);
     }
 
     // ════════════════════════════════════════════════════════════════════
@@ -1145,49 +884,9 @@ Scope {
                 const head = raw.substring(0, nl);
                 if (head.substring(0, 6) !== "__ID__")
                     return;
-                clipRoot.previewStore(head.substring(6), raw.substring(nl + 1));
+                previewCache.put(head.substring(6), raw.substring(nl + 1));
             }
         }
-    }
-
-    Process {
-        id: imagePreviewProc
-        property string targetPath: ""
-        running: false
-        stdout: SplitParser {
-            onRead: d => {
-                const s = String(d || "");
-                if (s.substring(0, 6) === "READY:")
-                    clipRoot.markThumbsReady([s.substring(6).trim()]);
-            }
-        }
-        onExited: {
-            imagePreviewProc.targetPath = "";
-            const w = clipRoot._wantPreview;
-            clipRoot._wantPreview = null;
-            if (w && clipRoot.visible && w.id === clipRoot._previewRequestId)
-                clipRoot.startImagePreview(w);
-        }
-    }
-
-    Process {
-        id: decodeImagesProc
-        property int ep: 0
-        running: false
-        stdout: SplitParser {
-            onRead: d => {
-                const s = String(d || "");
-                if (s.substring(0, 6) === "READY:")
-                    clipRoot._decoded.push(s.substring(6).trim());
-            }
-        }
-        onExited: clipRoot.onDecodeExit()
-    }
-
-    Process {
-        id: pruneProc
-        running: false
-        command: ["sh", "-c", "mkdir -p " + clipRoot.shQuote(clipRoot.thumbDir) + "; find " + clipRoot.shQuote(clipRoot.thumbDir) + " -type f -mmin +1440 -delete 2>/dev/null || true"]
     }
 
     // ════════════════════════════════════════════════════════════════════
@@ -1251,7 +950,7 @@ Scope {
     }
 
     Component.onCompleted: {
-        pruneProc.running = true;
+        renderQueue.prune();
         warmTimer.restart();
         fullWarmTimer.restart();
     }
@@ -1286,7 +985,7 @@ Scope {
                         anchors.fill: parent
                         onClicked: {
                             clipRoot._menuIndex = -1;
-                            searchField.forceActiveFocus();
+                            header.forceActiveFocus();
                         }
                     }
 
@@ -1297,76 +996,15 @@ Scope {
                         spacing: 8
 
                         // ── Header ────────────────────────────────────────────────
-                        Rectangle {
-                            Layout.fillWidth: true
-                            height: clipRoot.rowHeight
-                            color: Theme.bg
-                            Rectangle {
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.bottom: parent.bottom
-                                height: 2
-                                color: Theme.border
-                                opacity: 0.6
-                            }
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 16
-                                anchors.rightMargin: 16
-                                spacing: 10
-                                Text {
-                                    text: " "
-                                    color: Theme.fg
-                                    opacity: 0.85
-                                    font.family: Theme.nerdFont
-                                    font.pixelSize: 14
-                                }
-                                TextInput {
-                                    id: searchField
-                                    Layout.fillWidth: true
-                                    color: Theme.fg
-                                    font.family: Theme.monoFont
-                                    font.pixelSize: 13
-                                    focus: true
-                                    activeFocusOnTab: false
-                                    onTextChanged: clipRoot.onTyped(text)
-                                    onAccepted: clipRoot.activateAt(clipRoot.selectedIndex)
-                                    Keys.onPressed: event => {
-                                        if (clipRoot.handleKey(event))
-                                            event.accepted = true;
-                                    }
-                                    Text {
-                                        anchors.left: parent.left
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: "Clipboard: search or select..."
-                                        color: Theme.fg
-                                        opacity: 0.45
-                                        font.family: Theme.monoFont
-                                        font.pixelSize: 13
-                                        visible: searchField.text === ""
-                                    }
-                                }
-                                Text {
-                                    visible: searchField.text !== ""
-                                    text: ""
-                                    color: Theme.fg
-                                    opacity: 0.55
-                                    font.family: Theme.nerdFont
-                                    font.pixelSize: 12
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: clipRoot.clearSearch()
-                                    }
-                                }
-                                Text {
-                                    text: clipRoot._matched.length + "/" + clipRoot._lineCount
-                                    color: Theme.fg
-                                    opacity: clipRoot._loading ? 0.25 : 0.45
-                                    font.family: Theme.monoFont
-                                    font.pixelSize: 11
-                                }
-                            }
+                        PickerHeader {
+                            id: header
+                            placeholder: "Clipboard: search or select..."
+                            countText: clipRoot._matched.length + "/" + blob.lineCount
+                            dimCount: clipRoot._loading
+                            onTyped: text => clipRoot.onTyped(text)
+                            onAccepted: clipRoot.activateAt(clipRoot.selectedIndex)
+                            keyHandler: event => clipRoot.handleKey(event)
+                            onClearRequested: clipRoot.clearSearch()
                         }
 
                         // ── Body ──────────────────────────────────────────────────
@@ -1573,7 +1211,7 @@ Scope {
                                         Text {
                                             anchors.centerIn: parent
                                             visible: clipRoot._everOpened && listModel.count === 0
-                                            text: clipRoot._lineCount === 0 ? "Clipboard empty — copy something first" : "No matches for \"" + clipRoot.query + "\""
+                                            text: blob.lineCount === 0 ? "Clipboard empty — copy something first" : "No matches for \"" + clipRoot.query + "\""
                                             textFormat: Text.PlainText
                                             color: Theme.fg
                                             opacity: 0.5
@@ -1687,175 +1325,95 @@ Scope {
                         }
 
                         // ── Footer ────────────────────────────────────────────────
-                        Rectangle {
-                            Layout.fillWidth: true
-                            height: 28
-                            color: Theme.surface
-                            radius: Theme.radiusSm
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 12
-                                anchors.rightMargin: 12
-                                spacing: 10
-                                KeyHints {
-                                    items: [
-                                        {
-                                            text: clipRoot._wipeArmed ? "Shift+Del again to wipe everything" : "↵ Copy",
-                                            color: clipRoot._wipeArmed ? Theme.urgent : Theme.fg,
-                                            opacity: 1
-                                        },
-                                        {
-                                            text: "•",
-                                            opacity: 0.3,
-                                            bold: false
-                                        },
-                                        {
-                                            text: "Del Delete",
-                                            opacity: 0.7,
-                                            bold: false
-                                        },
-                                        {
-                                            text: "•",
-                                            opacity: 0.3,
-                                            bold: false
-                                        },
-                                        {
-                                            text: "Esc Close",
-                                            opacity: 0.7,
-                                            bold: false
-                                        }
-                                    ]
+                        PickerFooter {
+                            hints: [
+                                {
+                                    text: clipRoot._wipeArmed ? "Shift+Del again to wipe everything" : "↵ Copy",
+                                    color: clipRoot._wipeArmed ? Theme.urgent : Theme.fg,
+                                    opacity: 1
+                                },
+                                {
+                                    text: "•",
+                                    opacity: 0.3,
+                                    bold: false
+                                },
+                                {
+                                    text: "Del Delete",
+                                    opacity: 0.7,
+                                    bold: false
+                                },
+                                {
+                                    text: "•",
+                                    opacity: 0.3,
+                                    bold: false
+                                },
+                                {
+                                    text: "Esc Close",
+                                    opacity: 0.7,
+                                    bold: false
                                 }
-                                Item {
-                                    Layout.fillWidth: true
-                                }
-                                Text {
-                                    visible: listModel.count < clipRoot._matched.length
-                                    text: "scroll for more"
-                                    color: Theme.fg
-                                    opacity: 0.4
-                                    font.family: Theme.monoFont
-                                    font.pixelSize: 10
-                                }
-                                Text {
-                                    text: clipRoot._lineCount + " items"
-                                    color: Theme.fg
-                                    opacity: 0.45
-                                    font.family: Theme.monoFont
-                                    font.pixelSize: 10
-                                }
-                            }
+                            ]
+                            showMore: listModel.count < clipRoot._matched.length
+                            countText: blob.lineCount + " items"
                         }
                     }
 
                     // ── Action menu (right click) ───────────────────────────────
-                    Rectangle {
+                    ActionMenu {
                         id: actionMenu
                         visible: clipRoot._menuIndex >= 0 && clipRoot._menuIndex < listModel.count
-                        width: 340
-                        height: 124
-                        anchors.centerIn: parent
-                        color: Theme.bgAlt
-                        border.color: Theme.border
-                        border.width: 1
-                        radius: Theme.radiusMd
-                        z: 100
-
-                        readonly property var entry: {
+                        title: {
                             const i = clipRoot._menuIndex;
-                            return (i >= 0 && i < listModel.count) ? clipRoot._entries[i] : null;
+                            const e = (i >= 0 && i < clipRoot._entries.length) ? clipRoot._entries[i] : null;
+                            return e ? e.preview : "";
                         }
-
-                        ColumnLayout {
-                            anchors.fill: parent
-                            anchors.margins: 10
-                            spacing: 8
-                            Text {
-                                Layout.fillWidth: true
-                                text: actionMenu.entry ? actionMenu.entry.preview : ""
-                                color: Theme.fg
-                                opacity: 0.75
-                                font.family: Theme.monoFont
-                                font.pixelSize: 11
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                maximumLineCount: 2
-                                wrapMode: Text.WrapAnywhere
+                        actions: [
+                            {
+                                label: "Copy",
+                                action: "copy"
+                            },
+                            {
+                                label: "Copy & close",
+                                action: "copyClose"
+                            },
+                            {
+                                label: "Delete",
+                                action: "delete",
+                                danger: true
+                            },
+                            {
+                                label: "Cancel",
+                                action: "cancel"
                             }
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 6
-                                Repeater {
-                                    model: [
-                                        {
-                                            label: "Copy",
-                                            action: "copy"
-                                        },
-                                        {
-                                            label: "Copy & close",
-                                            action: "copyClose"
-                                        },
-                                        {
-                                            label: "Delete",
-                                            action: "delete"
-                                        },
-                                        {
-                                            label: "Cancel",
-                                            action: "cancel"
-                                        }
-                                    ]
-                                    Rectangle {
-                                        required property var modelData
-                                        Layout.fillWidth: true
-                                        height: 26
-                                        radius: 4
-                                        color: hover.containsMouse ? Theme.surfaceHover : Theme.surface
-                                        Text {
-                                            anchors.centerIn: parent
-                                            text: modelData.label
-                                            color: modelData.action === "delete" ? Theme.urgent : Theme.fg
-                                            font.family: Theme.monoFont
-                                            font.pixelSize: 10
-                                        }
-                                        MouseArea {
-                                            id: hover
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: {
-                                                const i = clipRoot._menuIndex;
-                                                const act = modelData.action;
-                                                clipRoot._menuIndex = -1;
-                                                const e = clipRoot._entries[i];
-                                                if (!e)
-                                                    return;
-                                                if (act === "copy")
-                                                    clipRoot.copyEntry(e);
-                                                else if (act === "copyClose") {
-                                                    clipRoot.copyEntry(e);
-                                                    clipRoot.close();
-                                                } else if (act === "delete")
-                                                    clipRoot.deleteId(e.id);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                        ]
+                        onTriggered: action => {
+                            const i = clipRoot._menuIndex;
+                            clipRoot._menuIndex = -1;
+                            const e = clipRoot._entries[i];
+                            if (!e)
+                                return;
+                            if (action === "copy")
+                                clipRoot.copyEntry(e);
+                            else if (action === "copyClose") {
+                                clipRoot.copyEntry(e);
+                                clipRoot.close();
+                            } else if (action === "delete")
+                                clipRoot.deleteId(e.id);
                         }
                     }
                 }
 
                 Component.onCompleted: if (clipRoot.visible)
-                    searchField.forceActiveFocus()
+                    header.forceActiveFocus()
                 Connections {
                     target: clipRoot
                     function onVisibleChanged() {
                         if (clipRoot.visible)
-                            searchField.forceActiveFocus();
+                            header.forceActiveFocus();
                     }
                     function onFieldClearNonceChanged() {
-                        if (searchField.text !== "")
-                            searchField.text = "";
+                        if (header.text !== "")
+                            header.text = "";
                     }
                 }
             }
