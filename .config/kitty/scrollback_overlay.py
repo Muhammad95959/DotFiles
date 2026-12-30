@@ -8,13 +8,28 @@ import time
 
 HOME = os.path.expanduser("~")
 ANSI_LUA = os.path.join(HOME, ".config/kitty/scrollback_ansi.lua")
-LOG_PATH = "/tmp/opencode/scrollback_overlay.log"
+
+
+def runtime_dir():
+    base = os.environ.get("XDG_RUNTIME_DIR")
+    if base:
+        path = os.path.join(base, "kitty-scrollback")
+    else:
+        path = os.path.join(tempfile.gettempdir(), f"kitty-scrollback-{os.getuid()}")
+    try:
+        os.makedirs(path, mode=0o700, exist_ok=True)
+    except OSError:
+        path = os.path.join(tempfile.gettempdir(), f"kitty-scrollback-{os.getuid()}")
+        try:
+            os.makedirs(path, mode=0o700, exist_ok=True)
+        except OSError:
+            return tempfile.gettempdir()
+    return path
 
 
 def log(message):
     try:
-        os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
-        with open(LOG_PATH, "a") as fh:
+        with open(os.path.join(runtime_dir(), "scrollback_overlay.log"), "a") as fh:
             fh.write(message.rstrip() + "\n")
     except OSError:
         pass
@@ -213,9 +228,8 @@ def capture_tmux(socket, pane_id):
 
 
 def cleanup_stale_temps():
-    tmp_dir = "/tmp/opencode"
     try:
-        entries = os.scandir(tmp_dir)
+        entries = os.scandir(runtime_dir())
     except OSError:
         return
     cutoff = 86400
@@ -254,11 +268,7 @@ def main():
             if captured is not None:
                 data = captured
 
-    tmp_dir = "/tmp/opencode"
-    try:
-        os.makedirs(tmp_dir, exist_ok=True)
-    except OSError:
-        tmp_dir = None
+    tmp_dir = runtime_dir()
     fd, tmp_path = tempfile.mkstemp(prefix="scrollback-", suffix=".ansi", dir=tmp_dir)
     try:
         os.write(fd, data)
@@ -267,11 +277,8 @@ def main():
 
     nvim_cmd = (
         'trap \'rm -f "$1"\' EXIT HUP TERM INT; '
-        'nvim "$1"'
-        ' -c "setlocal buftype=nofile"'
-        ' -c "setlocal signcolumn=no"'
-        ' -c "setlocal foldcolumn=0"'
-        " -c \"lua dofile(vim.fn.expand('~/.config/kitty/scrollback_ansi.lua'))\""
+        f'KITTY_SCROLLBACK_FILE="$1" nvim'
+        f" -c \"lua dofile('{ANSI_LUA}')\""
     )
     cmd = ["kitten", "@"]
     if target:

@@ -319,9 +319,21 @@ local function parse_line(line, style, lines)
   lines[#lines + 1] = { text = table.concat(parts), segs = segs }
 end
 
+local source = vim.env.KITTY_SCROLLBACK_FILE
+local input = {}
+if source and source ~= '' then
+  local fh = io.open(source, 'r')
+  if fh then
+    input = vim.split(fh:read('*a'), '\n', { plain = true })
+    fh:close()
+  end
+else
+  input = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+end
+
 local style = new_style()
 local lines = {}
-for _, line in ipairs(vim.api.nvim_buf_get_lines(0, 0, -1, false)) do
+for _, line in ipairs(input) do
   parse_line(line, style, lines)
 end
 
