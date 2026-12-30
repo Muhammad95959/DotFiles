@@ -55,6 +55,7 @@ Scope {
     ]
     readonly property var currentQuality: qualities[selectedIndex] ?? qualities[4]
     readonly property string urlText: clipboardUrl === "" ? "Clipboard empty — copy a URL first" : clipboardUrl
+    readonly property bool clipboardIsValidUrl: /^[A-Za-z][A-Za-z0-9+.-]*:\/\/\S+$/.test(clipboardUrl)
     readonly property int rowsVisible: 6
     readonly property int _rowH: 40
     readonly property int _rowGap: 6
@@ -192,7 +193,7 @@ Scope {
                                 Text {
                                     Layout.fillWidth: true
                                     text: root.urlText
-                                    color: root.clipboardUrl === "" ? Qt.alpha(Theme.fg, 0.5) : Theme.fg
+                                    color: root.clipboardUrl === "" ? Qt.alpha(Theme.fg, 0.5) : (root.clipboardIsValidUrl ? Theme.fg : Theme.urgent)
                                     font.family: Theme.monoFont
                                     font.pixelSize: 12
                                     elide: Text.ElideMiddle
